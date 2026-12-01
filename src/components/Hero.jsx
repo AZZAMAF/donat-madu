@@ -26,7 +26,7 @@ export default function Hero() {
         </div>
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-0 mx-auto aspect-[1280/560] w-[min(100%,1280px)]">
           <img src={curve} alt="" aria-hidden="true" className="absolute bottom-[-28vw] left-[55%] z-0 h-auto w-[110vw] max-w-none -translate-x-1/2 rotate-[-4deg] select-none" />
-          <img src={donatHero} alt="Aneka donat madu di atas taplak kotak-kotak merah" className="animate-float absolute bottom-0 left-1/2 h-auto w-[44%] select-none max-[700px]:w-[90%]" />
+          <img src={donatHero} alt="Aneka donat madu di atas taplak kotak-kotak merah" className="absolute bottom-0 left-1/2 h-auto w-[44%] -translate-x-1/2 select-none max-[700px]:w-[90%]" />
         </div>
       </section>
       <div aria-hidden="true" className="h-[174px] w-full bg-[url('../assets/checker-tile.svg')] bg-[length:230px_174px] bg-center bg-repeat-x max-[700px]:h-[130px] max-[700px]:bg-[length:172px_130px]" />
