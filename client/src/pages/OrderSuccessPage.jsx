@@ -63,7 +63,7 @@ export default function OrderSuccessPage() {
             rel="noreferrer"
             className="inline-flex h-12 items-center gap-2 rounded-full bg-[#25D366] px-6 font-semibold text-white transition hover:bg-[#1EBE5A]"
           >
-            <Icon name="chat" className="size-5" /> Kirim ulang ke WhatsApp
+            <Icon name="whatsapp" className="size-5" /> Kirim detail ke WhatsApp
           </a>}
           <Link to={user ? '/profil' : '/login?redirect=/profil'} className="inline-flex h-12 items-center rounded-full border border-neutral-dark/40 px-6 font-semibold text-neutral-dark transition hover:bg-neutral-dark/5">
             Lihat Riwayat Pesanan

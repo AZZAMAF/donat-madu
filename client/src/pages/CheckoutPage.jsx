@@ -1,14 +1,12 @@
 import { useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import EmptyState from '../components/EmptyState'
-import Icon from '../components/Icon'
 import OrderSummary from '../components/OrderSummary'
 import PageShell from '../components/PageShell'
 import VoucherInput from '../components/VoucherInput'
 import { useShop } from '../context/ShopContext'
-import { WHATSAPP_NUMBER } from '../data/store'
 import { formatRupiah } from '../utils/format'
-import { buildWhatsAppText, calculateTotals, DELIVERY_METHODS, PAYMENT_METHODS, whatsAppLink } from '../utils/order'
+import { calculateTotals, DELIVERY_METHODS, PAYMENT_METHODS } from '../utils/order'
 
 const inputClass =
   'w-full rounded-[12px] border border-neutral-dark/20 bg-white px-4 py-3 text-neutral-dark outline-none transition focus:border-secondary'
@@ -29,12 +27,10 @@ export default function CheckoutPage() {
   })
   // Pesan error per kolom, contoh: { name: 'Nama wajib diisi.' }.
   const [errors, setErrors] = useState({})
-  // true kalau detail pesanan juga dikirim ke WhatsApp toko.
-  const [sendWhatsApp, setSendWhatsApp] = useState(true)
   // true selama pesanan sedang dikirim, supaya klik dua kali tidak membuat dua pesanan.
   const [isSubmitting, setIsSubmitting] = useState(false)
-  // Pesan dari server kalau pesanan ditolak. '' artinya tidak ada error.
-  const [serverError, setServerError] = useState('')
+  // Pesan di atas tombol kalau pesanan gagal dibuat. '' artinya tidak ada error.
+  const [submitError, setSubmitError] = useState('')
 
   const totals = calculateTotals(cart, voucherCode, form.delivery)
 
@@ -56,6 +52,7 @@ export default function CheckoutPage() {
   const update = (field) => (event) => {
     setForm({ ...form, [field]: event.target.value })
     if (errors[field]) setErrors({ ...errors, [field]: undefined })
+    setSubmitError('')
   }
 
   const validate = () => {
@@ -64,7 +61,16 @@ export default function CheckoutPage() {
     if (!/^(\+62|62|0)8\d{7,11}$/.test(form.phone.replace(/[\s-]/g, ''))) next.phone = 'Nomor HP tidak valid, contoh 0812xxxxxxx.'
     if (form.delivery === 'antar' && form.address.trim().length < 10) next.address = 'Alamat lengkap wajib diisi (min. 10 karakter).'
     setErrors(next)
-    return Object.keys(next).length === 0
+
+    // Pindahkan kursor ke kolom pertama yang salah. Di HP kolomnya jauh di atas tombol,
+    // jadi tanpa ini tombol terlihat seperti tidak berfungsi.
+    const firstWrongField = Object.keys(next)[0]
+    if (firstWrongField) {
+      document.querySelector(`[name="${firstWrongField}"]`).focus()
+      setSubmitError('Pesanan belum dibuat. Lengkapi dulu kolom yang bertanda merah.')
+      return false
+    }
+    return true
   }
 
   // async karena harus menunggu jawaban server sebelum pindah halaman.
@@ -74,7 +80,7 @@ export default function CheckoutPage() {
     if (!validate()) return
 
     setIsSubmitting(true)
-    setServerError('')
+    setSubmitError('')
     const result = await placeOrder({
       items: cart,
       customer: { name: form.name.trim(), phone: form.phone.trim(), address: form.address.trim(), note: form.note.trim() },
@@ -86,20 +92,17 @@ export default function CheckoutPage() {
 
     // Pesanan gagal: tampilkan alasannya dan tetap di halaman ini.
     if (!result.ok) {
-      setServerError(result.message)
+      setSubmitError(result.message)
       return
     }
 
-    if (sendWhatsApp) {
-      window.open(whatsAppLink(WHATSAPP_NUMBER, buildWhatsAppText(result.order)), '_blank', 'noopener')
-    }
     navigate(`/pesanan-berhasil/${result.order.id}`)
   }
 
   return (
     <PageShell
       title="Checkout"
-      description="Isi data pengiriman, cek ringkasan, lalu pesananmu dikirim ke WhatsApp Madu Donut."
+      description="Isi data pengiriman, cek ringkasan, lalu buat pesananmu."
       breadcrumb={[{ label: 'Keranjang', to: '/keranjang' }, { label: 'Checkout' }]}
     >
       <form onSubmit={submit} noValidate className="grid items-start gap-8 lg:grid-cols-[1fr_400px]">
@@ -108,10 +111,10 @@ export default function CheckoutPage() {
             <legend className="float-left mb-4 w-full font-headline text-2xl text-neutral-dark">1. Data Pemesan</legend>
             <div className="clear-both grid gap-4 sm:grid-cols-2">
               <Field label="Nama lengkap" error={errors.name}>
-                <input value={form.name} onChange={update('name')} className={inputClass} autoComplete="name" />
+                <input name="name" value={form.name} onChange={update('name')} className={inputClass} autoComplete="name" />
               </Field>
               <Field label="Nomor WhatsApp" error={errors.phone}>
-                <input value={form.phone} onChange={update('phone')} className={inputClass} inputMode="tel" placeholder="0812xxxxxxx" autoComplete="tel" />
+                <input name="phone" value={form.phone} onChange={update('phone')} className={inputClass} inputMode="tel" placeholder="0812xxxxxxx" autoComplete="tel" />
               </Field>
             </div>
           </fieldset>
@@ -144,7 +147,7 @@ export default function CheckoutPage() {
             {form.delivery === 'antar' && (
               <div className="mt-4">
                 <Field label="Alamat lengkap" error={errors.address}>
-                  <textarea value={form.address} onChange={update('address')} rows={3} className={inputClass} placeholder="Nama jalan, nomor rumah, kecamatan, patokan" autoComplete="street-address" />
+                  <textarea name="address" value={form.address} onChange={update('address')} rows={3} className={inputClass} placeholder="Nama jalan, nomor rumah, kecamatan, patokan" autoComplete="street-address" />
                 </Field>
               </div>
             )}
@@ -184,15 +187,10 @@ export default function CheckoutPage() {
           </div>
           <OrderSummary totals={totals} />
 
-          <label className="mt-5 flex items-start gap-3 text-sm text-neutral-dark/75">
-            <input type="checkbox" checked={sendWhatsApp} onChange={(e) => setSendWhatsApp(e.target.checked)} className="mt-0.5 size-4 accent-[#F2A81D]" />
-            Kirim detail pesanan ke WhatsApp toko setelah pesan
-          </label>
+          {submitError && <p role="alert" className="mt-5 text-sm text-accent-red">{submitError}</p>}
 
-          {serverError && <p role="alert" className="mt-5 text-sm text-accent-red">{serverError}</p>}
-
-          <button type="submit" className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#25D366] font-semibold text-white transition hover:bg-[#1EBE5A]">
-            <Icon name="chat" className="size-5" /> Pesan Sekarang
+          <button type="submit" className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-full bg-neutral-dark font-semibold text-white transition hover:bg-choco-dark">
+            Pesan Sekarang
           </button>
         </aside>
       </form>

@@ -145,8 +145,8 @@ Akun admin demo: `admin@madudonut.id` / `admin123`.
 | 2 | Promo & Voucher (carousel) | `/promo` |
 | 3 | Detail Produk | `/menu/:id` |
 | 4 | Keranjang | `/keranjang` |
-| 5 | Checkout (kirim ke WhatsApp) | `/checkout` |
-| 6 | Pesanan Berhasil | `/pesanan-berhasil/:orderId` |
+| 5 | Checkout | `/checkout` |
+| 6 | Pesanan Berhasil (tombol kirim detail ke WhatsApp) | `/pesanan-berhasil/:orderId` |
 | 7 | Wishlist | `/wishlist` |
 | 8 | Login / Daftar | `/login` |
 | 9 | Profil & Riwayat Pesanan | `/profil` |
