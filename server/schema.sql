@@ -1,0 +1,65 @@
+-- Membuat semua tabel untuk toko Donat Madu.
+-- Jalankan SEKALI di database kosong:
+--   psql "ISI_DATABASE_URL" -v ON_ERROR_STOP=1 -f schema.sql
+-- File ini sengaja tidak menghapus tabel lama, supaya data pesanan aman
+-- kalau tidak sengaja dijalankan dua kali (yang muncul hanya error).
+
+BEGIN;
+
+-- Kategori menu. 'All' ikut disimpan karena dipakai tombol filter "semua" di frontend.
+CREATE TABLE categories (
+  id   SERIAL PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE
+);
+
+-- Daftar donat yang dijual.
+CREATE TABLE menu_items (
+  id          SERIAL PRIMARY KEY,
+  name        TEXT NOT NULL,
+  description TEXT NOT NULL,
+  -- Harga dalam rupiah. Pakai INTEGER karena harga di toko ini tidak punya angka desimal.
+  price       INTEGER NOT NULL CHECK (price >= 0),
+  category_id INTEGER NOT NULL REFERENCES categories (id),
+  image       TEXT NOT NULL,
+  -- Urutan tampil di halaman. Tidak memakai id karena urutan menu tidak sama dengan urutan id.
+  sort_order  INTEGER NOT NULL
+);
+
+-- Satu baris = satu kali checkout.
+CREATE TABLE orders (
+  id               SERIAL PRIMARY KEY,
+  -- Nomor pesanan yang dilihat pelanggan, contoh: MD-123456AB12.
+  order_code       TEXT NOT NULL UNIQUE,
+  -- Boleh NULL karena login belum memakai database. Nanti diisi id user yang login.
+  user_id          INTEGER,
+  customer_name    TEXT NOT NULL,
+  customer_phone   TEXT NOT NULL,
+  -- Boleh kosong ('') kalau pelanggan memilih ambil di toko.
+  customer_address TEXT NOT NULL DEFAULT '',
+  note             TEXT NOT NULL DEFAULT '',
+  delivery_method  TEXT NOT NULL CHECK (delivery_method IN ('antar', 'ambil')),
+  payment_method   TEXT NOT NULL CHECK (payment_method IN ('cod', 'transfer', 'qris')),
+  subtotal         INTEGER NOT NULL CHECK (subtotal >= 0),
+  shipping_fee     INTEGER NOT NULL CHECK (shipping_fee >= 0),
+  discount         INTEGER NOT NULL DEFAULT 0 CHECK (discount >= 0),
+  -- NULL kalau pelanggan tidak memakai voucher.
+  voucher_code     TEXT,
+  total            INTEGER NOT NULL CHECK (total >= 0),
+  -- Pesanan baru selalu 'pending'. Nanti bisa berubah setelah ada fitur payment.
+  status           TEXT NOT NULL DEFAULT 'pending',
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Isi pesanan: satu baris = satu jenis donat di dalam satu pesanan.
+CREATE TABLE order_items (
+  id           SERIAL PRIMARY KEY,
+  order_id     INTEGER NOT NULL REFERENCES orders (id),
+  menu_item_id INTEGER NOT NULL REFERENCES menu_items (id),
+  -- Nama dan harga disalin dari menu_items, supaya pesanan lama tidak ikut berubah
+  -- kalau suatu hari harga atau nama donat diganti.
+  item_name    TEXT NOT NULL,
+  price        INTEGER NOT NULL CHECK (price >= 0),
+  quantity     INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 99)
+);
+
+COMMIT;
