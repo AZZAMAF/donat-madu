@@ -5,6 +5,7 @@ import { VOUCHERS, calculateDiscount } from './vouchers.js'
 
 const app = express()
 const PORT = process.env.PORT || 3001
+// Kalau ubah ongkir di sini, ubah juga SHIPPING_FEE di client/src/data/vouchers.js.
 const SHIPPING_FEE = 10000
 
 // Browser memblokir request antar port yang berbeda (5173 ke 3001) kalau server tidak mengizinkan.

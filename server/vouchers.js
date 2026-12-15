@@ -1,5 +1,6 @@
 // Aturan voucher versi server.
-// Isinya harus sama dengan client/src/data/vouchers.js. Server punya salinan sendiri karena
+// PENTING: kalau ubah voucher di sini, ubah juga di client/src/data/vouchers.js.
+// Server punya salinan sendiri karena
 // angka diskon yang dikirim browser bisa diubah orang, jadi tidak boleh langsung dipercaya.
 //
 // type:

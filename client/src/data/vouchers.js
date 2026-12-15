@@ -1,3 +1,6 @@
+// PENTING: kalau ubah voucher atau ongkir di sini, ubah juga di server/vouchers.js (voucher)
+// dan SHIPPING_FEE di server/server.js (ongkir). Server menghitung ulang diskonnya sendiri.
+
 // Daftar voucher. type:
 // - percent  : potongan persen dari subtotal (dibatasi maxDiscount)
 // - fixed    : potongan nominal tetap
