@@ -1,23 +1,53 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { STORAGE_KEYS } from '../data/store'
-import useLocalStorage from '../hooks/useLocalStorage'
 import Icon from './Icon'
 import SectionHeading from './SectionHeading'
 
+// TUGAS: TO-DO LIST DENGAN useState.
 // Catatan "donat yang mau dicoba". Disimpan di localStorage dengan key yang sama
 // dengan halaman Wishlist, jadi isinya muncul di dua tempat.
 export default function Wishlist() {
-  const [items, setItems] = useLocalStorage(STORAGE_KEYS.notes, [])
+  // Daftar catatan. Satu catatan: { id, text, done }.
+  // Nilai awalnya fungsi, supaya localStorage hanya dibaca di render pertama.
+  const [items, setItems] = useState(() => {
+    try {
+      const savedItems = localStorage.getItem(STORAGE_KEYS.notes)
+      if (savedItems === null) {
+        return []
+      }
+      // localStorage hanya bisa menyimpan teks, jadi harus diubah kembali menjadi array.
+      return JSON.parse(savedItems)
+    } catch (error) {
+      console.error('Gagal membaca catatan dari localStorage:', error)
+      return []
+    }
+  })
+  // Teks yang sedang diketik di kolom input.
   const [input, setInput] = useState('')
 
+  // Menyimpan catatan ke localStorage supaya tidak hilang saat halaman di-refresh.
+  // Kapan jalan: setelah tampilan pertama, lalu setiap kali items berubah (tambah, centang, hapus).
+  // Arti dependency array [items]: effect hanya diulang kalau items berubah. Mengetik di kolom
+  // input juga memicu render, tapi tidak menyimpan ulang karena items-nya tetap sama.
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(items))
+    } catch (error) {
+      console.error('Gagal menyimpan catatan ke localStorage:', error)
+    }
+  }, [items])
+
+  // Menambah catatan baru di akhir daftar. preventDefault mencegah halaman ter-reload.
   const tambah = (event) => {
     event.preventDefault()
     if (input.trim() === '') return
     setItems([...items, { id: Date.now(), text: input.trim(), done: false }])
     setInput('')
   }
+  // Mencentang atau membatalkan centang satu catatan.
   const toggle = (id) => setItems(items.map((item) => (item.id === id ? { ...item, done: !item.done } : item)))
+  // Menghapus satu catatan.
   const hapus = (id) => setItems(items.filter((item) => item.id !== id))
 
   const selesai = items.filter((item) => item.done).length
