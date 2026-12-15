@@ -1,5 +1,5 @@
 -- Membuat semua tabel untuk toko Donat Madu.
--- Jalankan SEKALI di database kosong:
+-- Jalankan SEKALI, setelah auth-schema.sql (tabel orders butuh tabel user):
 --   psql "ISI_DATABASE_URL" -v ON_ERROR_STOP=1 -f schema.sql
 -- File ini sengaja tidak menghapus tabel lama, supaya data pesanan aman
 -- kalau tidak sengaja dijalankan dua kali (yang muncul hanya error).
@@ -30,8 +30,9 @@ CREATE TABLE orders (
   id               SERIAL PRIMARY KEY,
   -- Nomor pesanan yang dilihat pelanggan, contoh: MD-123456AB12.
   order_code       TEXT NOT NULL UNIQUE,
-  -- Boleh NULL karena login belum memakai database. Nanti diisi id user yang login.
-  user_id          INTEGER,
+  -- Pemilik pesanan, diisi dari session login. REFERENCES membuat database menolak id user yang tidak ada.
+  -- Boleh NULL karena pesanan lama dibuat sebelum ada login.
+  user_id          INTEGER REFERENCES "user" (id),
   customer_name    TEXT NOT NULL,
   customer_phone   TEXT NOT NULL,
   -- Boleh kosong ('') kalau pelanggan memilih ambil di toko.
