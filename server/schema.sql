@@ -46,16 +46,17 @@ CREATE TABLE orders (
   -- NULL kalau pelanggan tidak memakai voucher.
   voucher_code     TEXT,
   total            INTEGER NOT NULL CHECK (total >= 0),
-  -- Status pembayaran: pending (belum dibayar), paid (lunas), expired (waktu habis), failed (gagal).
+  -- Status pembayaran: pending (belum dibayar), paid (lunas), expired (waktu habis), failed (gagal),
+  -- cancelled (dibatalkan pembeli).
   -- Pesanan baru selalu 'pending'. Pesanan COD tetap 'pending' karena dibayar langsung ke kurir atau toko.
-  status           TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'expired', 'failed')),
+  status           TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'expired', 'failed', 'cancelled')),
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   -- Empat kolom ini NULL sampai pembeli membuka pembayaran online. Untuk COD selalu NULL.
   -- Nomor pembayaran dari payment gateway, dipakai untuk menanyakan statusnya.
   payment_id       TEXT,
   -- Alamat halaman pembayaran yang dibuka pembeli.
   payment_url      TEXT,
-  -- Cara bayar yang akhirnya dipakai, contoh: BCA atau QRIS.
+  -- Cara bayar yang akhirnya dipakai, contoh: transfer atau qris.
   payment_type     TEXT,
   -- Waktu pembayaran berhasil.
   paid_at          TIMESTAMPTZ
@@ -71,6 +72,21 @@ CREATE TABLE order_items (
   item_name    TEXT NOT NULL,
   price        INTEGER NOT NULL CHECK (price >= 0),
   quantity     INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 99)
+);
+
+-- Data milik payment gateway SIMULASI. Sengaja terpisah dari orders,
+-- karena pada gateway asli data ini ada di server milik gateway.
+CREATE TABLE fake_payments (
+  -- Id acak, sama dengan orders.payment_id.
+  id         TEXT PRIMARY KEY,
+  -- Tanpa REFERENCES, karena gateway asli juga tidak terhubung ke database toko.
+  order_code TEXT NOT NULL,
+  amount     INTEGER NOT NULL CHECK (amount >= 0),
+  status     TEXT NOT NULL DEFAULT 'pending'
+             CHECK (status IN ('pending', 'paid', 'expired', 'failed', 'cancelled')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- Batas waktu membayar: 24 jam setelah dibuat.
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT now() + INTERVAL '24 hours'
 );
 
 COMMIT;
