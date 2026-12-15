@@ -21,7 +21,8 @@ export default function PasswordInput({ value, onChange, className = '', autoCom
         aria-label={visible ? 'Sembunyikan password' : 'Tampilkan password'}
         className="absolute right-2 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-neutral-dark/55 transition hover:bg-neutral-dark/5 hover:text-neutral-dark"
       >
-        <Icon name={visible ? 'eyeOff' : 'eye'} className="size-5" />
+        {/* Ikon menunjukkan keadaan sekarang: mata terbuka = password terlihat, mata dicoret = tersembunyi. */}
+        <Icon name={visible ? 'eye' : 'eyeOff'} className="size-5" />
       </button>
     </div>
   )
