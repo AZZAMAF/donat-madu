@@ -46,8 +46,27 @@ export function calculateTotals(cart, voucherCode, deliveryMethod = 'antar') {
 
 export const ORDER_STATUSES = ['Menunggu Konfirmasi', 'Diproses', 'Dikirim', 'Selesai', 'Dibatalkan']
 
-// Pelanggan boleh membatalkan selama admin belum memproses pesanan.
-export const canCancelOrder = (order) => order?.status === 'Menunggu Konfirmasi'
+// Status pembayaran dari server (kiri) dan tulisannya di layar (kanan).
+const PAYMENT_STATUS_TEXT = {
+  pending: 'Menunggu Pembayaran',
+  paid: 'Lunas',
+  expired: 'Kedaluwarsa',
+  failed: 'Gagal',
+}
+
+// Tulisan status yang dilihat pelanggan di halaman sukses dan riwayat pesanan.
+export function getOrderStatusText(order) {
+  // COD dibayar di tempat, jadi tidak punya status pembayaran.
+  if (order.payment === 'cod') return order.status
+  // Kalau admin sudah memproses atau pesanan dibatalkan, status itu yang lebih penting.
+  if (order.status !== 'Menunggu Konfirmasi') return order.status
+  // Pesanan lama di browser belum punya paymentStatus, jadi memakai status biasa.
+  return PAYMENT_STATUS_TEXT[order.paymentStatus] ?? order.status
+}
+
+// Pelanggan boleh membatalkan selama admin belum memproses pesanan dan pesanan belum lunas.
+// Pesanan lunas tidak bisa dibatalkan sendiri, karena uangnya harus dikembalikan dulu oleh toko.
+export const canCancelOrder = (order) => order?.status === 'Menunggu Konfirmasi' && order.paymentStatus !== 'paid'
 
 export const PAYMENT_METHODS = [
   { value: 'cod', label: 'Bayar di tempat (COD)' },

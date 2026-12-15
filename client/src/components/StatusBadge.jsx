@@ -4,6 +4,11 @@ const COLORS = {
   Dikirim: 'bg-[#2F6FB0]/15 text-[#245A90]',
   Selesai: 'bg-[#4E7A3A]/15 text-[#3D6230]',
   Dibatalkan: 'bg-accent-red/10 text-accent-red',
+  // Status pembayaran memakai warna yang sama dengan status di atas.
+  'Menunggu Pembayaran': 'bg-primary/20 text-accent-dark',
+  Lunas: 'bg-[#4E7A3A]/15 text-[#3D6230]',
+  Kedaluwarsa: 'bg-accent-red/10 text-accent-red',
+  Gagal: 'bg-accent-red/10 text-accent-red',
 }
 
 export default function StatusBadge({ status }) {

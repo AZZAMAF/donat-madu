@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import CancelOrderButton from '../components/CancelOrderButton'
 import Icon from '../components/Icon'
@@ -6,13 +7,47 @@ import PageShell from '../components/PageShell'
 import { useShop } from '../context/ShopContext'
 import { WHATSAPP_NUMBER } from '../data/store'
 import { formatRupiah, formatTanggal } from '../utils/format'
-import { buildWhatsAppText, DELIVERY_METHODS, PAYMENT_METHODS, whatsAppLink } from '../utils/order'
+import { buildWhatsAppText, DELIVERY_METHODS, getOrderStatusText, PAYMENT_METHODS, whatsAppLink } from '../utils/order'
 import NotFoundPage from './NotFoundPage'
+
+// Kalimat di bawah ucapan terima kasih, mengikuti status pembayaran.
+function getMessage(order) {
+  const status = getOrderStatusText(order)
+
+  if (status === 'Dibatalkan') {
+    return 'Pesanan ini tidak akan diproses. Kamu bisa pesan lagi kapan saja.'
+  }
+  if (status === 'Menunggu Pembayaran') {
+    return 'Pesananmu sudah kami terima dan sedang menunggu pembayaran.'
+  }
+  if (status === 'Lunas') {
+    return `Pembayaranmu sudah kami terima. Admin akan menghubungi lewat WhatsApp ${order.customer.phone}.`
+  }
+  if (status === 'Kedaluwarsa') {
+    return 'Batas waktu pembayaran pesanan ini sudah habis. Kamu bisa pesan lagi kapan saja.'
+  }
+  if (status === 'Gagal') {
+    return 'Pembayaran pesanan ini gagal. Kamu bisa pesan lagi kapan saja.'
+  }
+  return `Pesananmu sudah kami terima dan sedang menunggu konfirmasi. Admin akan menghubungi lewat WhatsApp ${order.customer.phone}.`
+}
 
 export default function OrderSuccessPage() {
   const { orderId } = useParams()
-  const { getOrder, user } = useShop()
+  const { getOrder, user, checkPayment } = useShop()
   const order = getOrder(orderId)
+
+  // Hanya pesanan online milik akun yang sedang login. COD tidak punya pembayaran online.
+  const needsPaymentCheck = Boolean(order && user && order.userEmail === user.email && order.payment !== 'cod')
+
+  // Menanyakan status pembayaran asli ke server, karena membuka halaman ini bukan bukti sudah membayar.
+  // Kapan jalan: setelah halaman tampil, lalu saat nomor pesanan atau needsPaymentCheck berubah
+  // (misalnya data login baru selesai dimuat setelah refresh).
+  useEffect(() => {
+    if (needsPaymentCheck) {
+      checkPayment(orderId)
+    }
+  }, [orderId, needsPaymentCheck, checkPayment])
 
   if (!order) return <NotFoundPage message="Pesanan dengan nomor ini tidak ditemukan." />
   const cancelled = order.status === 'Dibatalkan'
@@ -28,9 +63,7 @@ export default function OrderSuccessPage() {
             {cancelled ? 'Pesanan sudah dibatalkan' : `Terima kasih, ${order.customer.name}!`}
           </h2>
           <p className="max-w-md text-neutral-dark/65">
-            {cancelled
-              ? 'Pesanan ini tidak akan diproses. Kamu bisa pesan lagi kapan saja.'
-              : `Pesananmu sudah kami terima dan sedang menunggu konfirmasi. Admin akan menghubungi lewat WhatsApp ${order.customer.phone}.`}
+            {getMessage(order)}
           </p>
         </div>
 
@@ -38,7 +71,7 @@ export default function OrderSuccessPage() {
           <div className="mb-5 grid gap-4 border-b border-neutral-dark/10 pb-5 text-sm sm:grid-cols-2">
             <Info label="Nomor pesanan" value={order.id} strong />
             <Info label="Waktu pesan" value={formatTanggal(order.createdAt)} />
-            <Info label="Status" value={order.status} />
+            <Info label="Status" value={getOrderStatusText(order)} />
             <Info label="Pengiriman" value={DELIVERY_METHODS.find((d) => d.value === order.delivery)?.label} />
             <Info label="Pembayaran" value={PAYMENT_METHODS.find((p) => p.value === order.payment)?.label} />
             {order.delivery === 'antar' && <Info label="Alamat" value={order.customer.address} />}

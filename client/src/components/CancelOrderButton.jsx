@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useShop } from '../context/ShopContext'
 import { canCancelOrder } from '../utils/order'
 
-// Pelanggan hanya bisa membatalkan pesanan yang belum dikonfirmasi admin.
+// Pelanggan hanya bisa membatalkan pesanan yang belum dikonfirmasi admin dan belum lunas.
 // Konfirmasi dua langkah di dalam halaman (bukan window.confirm) supaya tidak salah klik.
 export default function CancelOrderButton({ order, className = '' }) {
   const { cancelOrder, showToast } = useShop()

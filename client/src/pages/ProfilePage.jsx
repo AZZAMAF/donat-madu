@@ -9,6 +9,7 @@ import StatusBadge from '../components/StatusBadge'
 import { useShop } from '../context/ShopContext'
 import { VOUCHERS } from '../data/vouchers'
 import { formatRupiah, formatTanggal } from '../utils/format'
+import { canCancelOrder, getOrderStatusText } from '../utils/order'
 
 const inputClass =
   'w-full rounded-[12px] border border-neutral-dark/20 bg-white px-4 py-3 text-neutral-dark outline-none transition focus:border-secondary'
@@ -161,7 +162,7 @@ function OrdersTab({ orders }) {
                   <p className="text-xs text-neutral-dark/55">{formatTanggal(order.createdAt)} · {order.items.reduce((s, i) => s + i.qty, 0)} item</p>
                 </div>
                 <div className="flex items-center gap-4">
-                  <StatusBadge status={order.status} />
+                  <StatusBadge status={getOrderStatusText(order)} />
                   <strong className="text-accent-dark">{formatRupiah(order.total)}</strong>
                   <span className={`text-neutral-dark/50 transition ${open ? 'rotate-90' : ''}`} aria-hidden="true">›</span>
                 </div>
@@ -195,7 +196,7 @@ function OrdersTab({ orders }) {
                     <button type="button" onClick={() => reorder(order)} className="rounded-full bg-neutral-dark px-4 py-2 font-semibold text-white hover:bg-choco-dark">Pesan lagi</button>
                     <CancelOrderButton order={order} />
                   </div>
-                  {order.status === 'Menunggu Konfirmasi' && (
+                  {canCancelOrder(order) && (
                     <p className="mt-3 text-xs text-neutral-dark/50">Pesanan bisa dibatalkan selama belum dikonfirmasi admin.</p>
                   )}
                 </div>

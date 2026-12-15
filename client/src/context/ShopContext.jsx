@@ -360,6 +360,8 @@ export function ShopProvider({ children }) {
         userEmail: user?.email ?? null,
         // Di database statusnya 'pending', di layar ditulis dalam bahasa Indonesia.
         status: 'Menunggu Konfirmasi',
+        // Status pembayaran asli dari database. Dipisah dari status di atas, yang diubah admin.
+        paymentStatus: data.order.status,
         createdAt: data.order.created_at,
       }
       setOrders((current) => [order, ...current])
@@ -372,6 +374,26 @@ export function ShopProvider({ children }) {
       return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
     }
   }
+  // Menanyakan status pembayaran ke server, lalu memperbarui salinan pesanan di browser ini.
+  // [setOrders]: fungsi ini cukup dibuat sekali, supaya useEffect yang memakainya tidak berulang terus.
+  const checkPayment = useCallback(async (id) => {
+    try {
+      const response = await fetch(`${API_URL}/api/orders/${id}/check-payment`, {
+        method: 'POST',
+        // Cookie login harus ikut, karena server hanya menjawab pemilik pesanan.
+        credentials: 'include',
+      })
+      const data = await response.json()
+      // Kalau gagal, status lama tetap tampil. Jangan menebak pesanan sudah lunas.
+      if (!response.ok) {
+        console.error('Gagal mengecek pembayaran:', data.message)
+        return
+      }
+      setOrders((current) => current.map((o) => (o.id === id ? { ...o, paymentStatus: data.status } : o)))
+    } catch (fetchError) {
+      console.error('Gagal mengecek pembayaran:', fetchError)
+    }
+  }, [setOrders])
   // Admin mengganti status pesanan (simulasi, status di database tetap 'pending').
   const updateOrderStatus = (id, status) =>
     setOrders((current) => current.map((o) => (o.id === id ? { ...o, status } : o)))
@@ -387,7 +409,7 @@ export function ShopProvider({ children }) {
     voucherCode, setVoucherCode,
     wishlist, isWishlisted, toggleWishlist,
     user, isSessionLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
-    orders, placeOrder, updateOrderStatus, cancelOrder, getOrder,
+    orders, placeOrder, checkPayment, updateOrderStatus, cancelOrder, getOrder,
     toast, showToast,
   }
 
