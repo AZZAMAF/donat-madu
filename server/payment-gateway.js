@@ -62,8 +62,14 @@ export async function cancelPayment(paymentId) {
 }
 
 // Mengecek apakah callback benar-benar dikirim oleh gateway, lewat token rahasia yang hanya diketahui server.
-export function verifyCallback(token) {
-  return token === process.env.PAYMENT_CALLBACK_TOKEN
+// Hasilnya id pembayaran kalau asli, atau null kalau palsu.
+// Nama header dan isi body berbeda di tiap gateway, jadi dibaca di sini, bukan di server.js.
+export function verifyCallback(req) {
+  if (req.headers['x-callback-token'] !== process.env.PAYMENT_CALLBACK_TOKEN) {
+    return null
+  }
+  const body = req.body || {}
+  return String(body.paymentId || '')
 }
 
 // KHUSUS SIMULASI: dijalankan saat pembeli menekan tombol di halaman /bayar.

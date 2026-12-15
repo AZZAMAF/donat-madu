@@ -413,12 +413,11 @@ app.post('/api/orders/:orderCode/cancel', async (req, res) => {
 // POST /api/payments/callback: dipanggil oleh payment gateway setelah pembeli membayar, bukan oleh browser.
 // Tidak ada cek login karena gateway tidak punya akun. Sebagai gantinya, gateway mengirim token rahasia.
 app.post('/api/payments/callback', async (req, res) => {
-  if (!verifyCallback(req.headers['x-callback-token'])) {
+  // null artinya tokennya salah, jadi callback ini bukan dari gateway.
+  const paymentId = verifyCallback(req)
+  if (paymentId === null) {
     return res.status(401).json({ message: 'Token callback salah.' })
   }
-
-  const body = req.body || {}
-  const paymentId = String(body.paymentId || '')
 
   try {
     const orderResult = await pool.query('SELECT * FROM orders WHERE payment_id = $1', [paymentId])
