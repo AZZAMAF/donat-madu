@@ -5,6 +5,7 @@ Brand: Donat Madu — donat homemade dengan madu asli sebagai pemanis alami.
 ## Menjalankan
 
 ```bash
+cd client
 npm install
 npm run css      # terminal 1: Tailwind watch
 npm run dev      # terminal 2: buka http://localhost:5173
