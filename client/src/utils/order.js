@@ -44,11 +44,6 @@ export function calculateTotals(cart, voucherCode, deliveryMethod = 'antar') {
   }
 }
 
-export function generateOrderId() {
-  const random = Math.random().toString(36).slice(2, 6).toUpperCase()
-  return `MD-${Date.now().toString().slice(-6)}${random}`
-}
-
 export const ORDER_STATUSES = ['Menunggu Konfirmasi', 'Diproses', 'Dikirim', 'Selesai', 'Dibatalkan']
 
 // Pelanggan boleh membatalkan selama admin belum memproses pesanan.

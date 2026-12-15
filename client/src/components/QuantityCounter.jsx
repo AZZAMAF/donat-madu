@@ -2,6 +2,8 @@
 const MIN = 1
 const MAX = 99
 
+// TUGAS: COUNTER DENGAN useState. State jumlahnya ada di halaman pemakai (lihat qty di ProductDetailPage.jsx),
+// lalu dikirim ke sini lewat props value dan onChange.
 export default function QuantityCounter({ value, onChange, name }) {
   const clamp = (next) => Math.min(MAX, Math.max(MIN, next))
 

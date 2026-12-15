@@ -23,6 +23,7 @@ const TABS = [
 // SIMULASI: pengecekan role hanya di browser. Di dunia nyata wajib dicek di server.
 export default function AdminPage() {
   const { user, logout } = useShop()
+  // Tab admin yang sedang dibuka.
   const [tab, setTab] = useState('ringkasan')
 
   if (user?.role !== 'admin') return <AdminLogin />
@@ -67,8 +68,11 @@ export default function AdminPage() {
 
 function AdminLogin() {
   const { login, user } = useShop()
+  // Email yang diketik di form login admin.
   const [email, setEmail] = useState('')
+  // Password yang diketik di form login admin.
   const [password, setPassword] = useState('')
+  // Pesan error login. '' artinya tidak ada.
   const [error, setError] = useState('')
 
   const submit = (event) => {
@@ -180,8 +184,11 @@ const IMAGE_OPTIONS = Array.from({ length: 9 }, (_, i) => `/images/menu-${i + 1}
 
 function ProductManager() {
   const { products, categories, saveProduct, deleteProduct, resetProducts, showToast } = useShop()
+  // Produk yang sedang diedit atau ditambah.
   const [editing, setEditing] = useState(null) // null = form tertutup
+  // Id produk yang menunggu konfirmasi hapus.
   const [confirmDelete, setConfirmDelete] = useState(null)
+  // Pesan error form produk. '' artinya tidak ada.
   const [error, setError] = useState('')
   const categoryOptions = categories.filter((c) => c !== 'All')
 
@@ -281,7 +288,9 @@ function ProductManager() {
 
 function OrderManager() {
   const { orders, updateOrderStatus, showToast } = useShop()
+  // Filter status pesanan yang sedang dipilih.
   const [filter, setFilter] = useState('Semua')
+  // Nomor pesanan yang detailnya sedang terbuka. null artinya tidak ada.
   const [open, setOpen] = useState(null)
   const shown = filter === 'Semua' ? orders : orders.filter((o) => o.status === filter)
 

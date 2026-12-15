@@ -8,6 +8,8 @@ import { useLocation } from 'react-router-dom'
 export default function ScrollReveal() {
   const { pathname } = useLocation()
 
+  // Kapan jalan: setelah tampilan pertama, lalu setiap pindah halaman.
+  // Arti [pathname]: pengamat dipasang ulang karena elemen di halaman baru berbeda.
   useEffect(() => {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if (reduce || !('IntersectionObserver' in window)) {

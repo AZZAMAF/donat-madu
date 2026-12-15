@@ -17,6 +17,7 @@ export default function ProductDetailPage() {
 function ProductDetail({ id }) {
   const navigate = useNavigate()
   const { products, loading, getProduct, addToCart, isWishlisted, toggleWishlist } = useShop()
+  // TUGAS: COUNTER DENGAN useState. Jumlah donat yang mau dibeli, diubah lewat tombol - dan + di QuantityCounter.
   const [qty, setQty] = useState(1)
 
   if (loading) {

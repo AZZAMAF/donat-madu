@@ -10,9 +10,12 @@ import IconButton from './IconButton'
 export default function UserMenu() {
   const { user, logout, orders } = useShop()
   const { pathname } = useLocation()
+  // true kalau menu akun sedang terbuka.
   const [open, setOpen] = useState(false)
   const wrapper = useRef(null)
 
+  // Menutup menu saat klik di luar menu.
+  // Arti [open]: effect diulang setiap kali menu dibuka atau ditutup. return melepas pendengar klik lama.
   useEffect(() => {
     if (!open) return
     const close = (event) => wrapper.current && !wrapper.current.contains(event.target) && setOpen(false)
@@ -20,6 +23,8 @@ export default function UserMenu() {
     return () => document.removeEventListener('mousedown', close)
   }, [open])
 
+  // Menutup menu saat pindah halaman.
+  // Arti [pathname]: effect jalan setelah tampilan pertama dan setiap kali alamat halaman berubah.
   useEffect(() => setOpen(false), [pathname])
 
   if (!user) return <IconButton label="Masuk atau daftar" icon="person" to="/login" />

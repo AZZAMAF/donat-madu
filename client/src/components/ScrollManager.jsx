@@ -11,6 +11,7 @@ if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'm
 export default function ScrollManager() {
   const { pathname, hash } = useLocation()
 
+  // Kapan jalan: setelah tampilan pertama, lalu setiap kali pathname atau hash (bagian #anchor) berubah.
   useEffect(() => {
     if (!hash) {
       window.scrollTo({ top: 0, behavior: 'instant' })

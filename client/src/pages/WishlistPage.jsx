@@ -59,7 +59,9 @@ export default function WishlistPage() {
 
 // Catatan bebas: donat atau rasa yang ingin dicoba (bisa dicentang kalau sudah dicoba).
 function WishNotes() {
+  // Daftar catatan, memakai key yang sama dengan Wishlist.jsx di halaman utama.
   const [notes, setNotes] = useLocalStorage(STORAGE_KEYS.notes, [])
+  // Teks yang sedang diketik di kolom input.
   const [input, setInput] = useState('')
 
   const add = (event) => {

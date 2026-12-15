@@ -18,6 +18,7 @@ export default function CheckoutPage() {
   const { cart, user, voucherCode, placeOrder } = useShop()
   const savedAddresses = user?.addresses ?? []
   const mainAddress = savedAddresses.find((a) => a.isDefault)
+  // Isi form. Nilai awalnya diambil dari alamat utama atau profil kalau sudah login.
   const [form, setForm] = useState({
     name: mainAddress?.recipient ?? user?.name ?? '',
     phone: mainAddress?.phone || user?.phone || '',
@@ -26,8 +27,14 @@ export default function CheckoutPage() {
     delivery: 'antar',
     payment: 'cod',
   })
+  // Pesan error per kolom, contoh: { name: 'Nama wajib diisi.' }.
   const [errors, setErrors] = useState({})
+  // true kalau detail pesanan juga dikirim ke WhatsApp toko.
   const [sendWhatsApp, setSendWhatsApp] = useState(true)
+  // true selama pesanan sedang dikirim, supaya klik dua kali tidak membuat dua pesanan.
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  // Pesan dari server kalau pesanan ditolak. '' artinya tidak ada error.
+  const [serverError, setServerError] = useState('')
 
   const totals = calculateTotals(cart, voucherCode, form.delivery)
 
@@ -53,26 +60,33 @@ export default function CheckoutPage() {
     return Object.keys(next).length === 0
   }
 
-  const submit = (event) => {
+  // async karena harus menunggu jawaban server sebelum pindah halaman.
+  const submit = async (event) => {
     event.preventDefault()
+    if (isSubmitting) return
     if (!validate()) return
 
-    const order = placeOrder({
+    setIsSubmitting(true)
+    setServerError('')
+    const result = await placeOrder({
       items: cart,
       customer: { name: form.name.trim(), phone: form.phone.trim(), address: form.address.trim(), note: form.note.trim() },
       delivery: form.delivery,
       payment: form.payment,
-      subtotal: totals.subtotal,
-      shipping: totals.shipping,
-      discount: totals.discount,
-      total: totals.total,
       voucherCode: totals.voucher?.code ?? null,
     })
+    setIsSubmitting(false)
+
+    // Pesanan gagal: tampilkan alasannya dan tetap di halaman ini.
+    if (!result.ok) {
+      setServerError(result.message)
+      return
+    }
 
     if (sendWhatsApp) {
-      window.open(whatsAppLink(WHATSAPP_NUMBER, buildWhatsAppText(order)), '_blank', 'noopener')
+      window.open(whatsAppLink(WHATSAPP_NUMBER, buildWhatsAppText(result.order)), '_blank', 'noopener')
     }
-    navigate(`/pesanan-berhasil/${order.id}`)
+    navigate(`/pesanan-berhasil/${result.order.id}`)
   }
 
   return (
@@ -173,6 +187,8 @@ export default function CheckoutPage() {
             <input type="checkbox" checked={sendWhatsApp} onChange={(e) => setSendWhatsApp(e.target.checked)} className="mt-0.5 size-4 accent-[#F2A81D]" />
             Kirim detail pesanan ke WhatsApp toko setelah pesan
           </label>
+
+          {serverError && <p role="alert" className="mt-5 text-sm text-accent-red">{serverError}</p>}
 
           <button type="submit" className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#25D366] font-semibold text-white transition hover:bg-[#1EBE5A]">
             <Icon name="chat" className="size-5" /> Pesan Sekarang

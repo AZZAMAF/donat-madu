@@ -6,6 +6,7 @@ import { canCancelOrder } from '../utils/order'
 // Konfirmasi dua langkah di dalam halaman (bukan window.confirm) supaya tidak salah klik.
 export default function CancelOrderButton({ order, className = '' }) {
   const { cancelOrder, showToast } = useShop()
+  // true kalau pertanyaan "Yakin batalkan?" sedang tampil.
   const [confirming, setConfirming] = useState(false)
 
   if (!canCancelOrder(order)) return null

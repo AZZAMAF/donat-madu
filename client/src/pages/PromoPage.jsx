@@ -13,6 +13,7 @@ export default function PromoPage() {
   const navigate = useNavigate()
   const { hash } = useLocation()
   const { voucherCode, setVoucherCode, showToast, cart, products, addToCart } = useShop()
+  // Jenis voucher yang sedang dipilih.
   const [filter, setFilter] = useState('Semua')
 
   const highlighted = decodeURIComponent(hash.slice(1))
@@ -180,7 +181,10 @@ function VoucherCard({ voucher, selected, onApply, onRemove, onCopy }) {
 
 // Hitung mundur sampai tengah malam untuk voucher kilat.
 function FlashBanner({ voucher, selected, onApply }) {
+  // Sisa waktu sampai tengah malam, dalam milidetik.
   const [left, setLeft] = useState(msUntilMidnight)
+  // Memperbarui hitung mundur setiap detik.
+  // Arti []: timer cukup dipasang sekali setelah tampilan pertama. return mematikannya saat pindah halaman.
   useEffect(() => {
     const timer = setInterval(() => setLeft(msUntilMidnight()), 1000)
     return () => clearInterval(timer)

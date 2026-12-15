@@ -13,6 +13,7 @@ export default function useLocalStorage(key, initialValue) {
     }
   })
 
+  // Kapan jalan: setelah tampilan pertama, lalu setiap kali key atau value berubah.
   useEffect(() => {
     try {
       localStorage.setItem(key, JSON.stringify(value))

@@ -105,7 +105,7 @@ app.post('/api/orders', async (req, res) => {
       const menuResult = await client.query('SELECT id, name, price FROM menu_items WHERE id = $1', [cartItem.id])
       const menuItem = menuResult.rows[0]
       if (!menuItem) {
-        return res.status(400).json({ message: 'Ada donat di keranjang yang sudah tidak dijual.' })
+        return res.status(400).json({ message: 'Produk tidak tersedia. Hapus donat yang sudah tidak dijual dari keranjang, lalu coba lagi.' })
       }
       orderItems.push({ id: menuItem.id, name: menuItem.name, price: menuItem.price, quantity: cartItem.quantity })
       subtotal = subtotal + menuItem.price * cartItem.quantity

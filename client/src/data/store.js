@@ -1,5 +1,8 @@
 import { FOOTER } from './content'
 
+// Alamat server Express. Cukup diubah di sini kalau port atau alamat server berubah.
+export const API_URL = 'http://localhost:3001'
+
 // Nomor WhatsApp toko diambil dari kontak footer supaya cukup diubah di satu tempat.
 export const WHATSAPP_NUMBER = FOOTER.contact.phone.replace(/\D/g, '')
 

@@ -7,7 +7,9 @@ import SectionHeading from './SectionHeading'
 const INITIAL_COUNT = 6
 
 export default function MenuSection({ menus, categories, loading, error, onAddToCart }) {
+  // Kategori yang sedang dipilih. 'All' artinya semua.
   const [activeCategory, setActiveCategory] = useState('All')
+  // true setelah tombol "Tampilkan menu lainnya" diklik.
   const [showAll, setShowAll] = useState(false)
 
   const filtered = activeCategory === 'All' ? menus : menus.filter((item) => item.category === activeCategory)

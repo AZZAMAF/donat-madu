@@ -13,9 +13,13 @@ export default function LoginPage() {
   const [params] = useSearchParams()
   const redirect = params.get('redirect') || '/profil'
   const { user, lastEmail, login, register, logout, loginWithGoogle } = useShop()
+  // Tab yang aktif: 'masuk' atau 'daftar'. Nilai awalnya dibaca dari alamat halaman.
   const [mode, setMode] = useState(params.get('mode') === 'daftar' ? 'daftar' : 'masuk')
+  // Isi semua kolom form.
   const [form, setForm] = useState({ name: '', email: lastEmail, phone: '', password: '', confirm: '' })
+  // Pilihan "Ingat saya".
   const [remember, setRemember] = useState(true)
+  // Pesan error login atau daftar. '' artinya tidak ada.
   const [error, setError] = useState('')
 
   const google = (profile) => {

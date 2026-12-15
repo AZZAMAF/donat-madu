@@ -10,7 +10,9 @@ export default function HeaderSearch() {
   const { products } = useShop()
   const navigate = useNavigate()
   const { pathname } = useLocation()
+  // true kalau kotak pencarian sedang terbuka.
   const [open, setOpen] = useState(false)
+  // Kata yang sedang dicari.
   const [query, setQuery] = useState('')
   const wrapper = useRef(null)
   const input = useRef(null)
@@ -21,6 +23,7 @@ export default function HeaderSearch() {
     : products.slice(0, 4)
 
   // Tutup saat klik di luar kotak pencarian.
+  // Arti [open]: effect diulang setiap kali kotak dibuka atau ditutup. return melepas pendengar klik lama.
   useEffect(() => {
     if (!open) return
     const handleClick = (event) => {
@@ -32,6 +35,7 @@ export default function HeaderSearch() {
   }, [open])
 
   // Tutup saat pindah halaman.
+  // Arti [pathname]: effect jalan setelah tampilan pertama dan setiap kali alamat halaman berubah.
   useEffect(() => {
     setOpen(false)
     setQuery('')

@@ -46,7 +46,9 @@ const DEMO_ACCOUNTS = [
 ]
 
 function DemoGoogleLogin({ onSuccess }) {
+  // true kalau jendela pilih akun demo sedang terbuka.
   const [open, setOpen] = useState(false)
+  // Nama dan email yang diketik sendiri di mode demo.
   const [custom, setCustom] = useState({ name: '', email: '' })
 
   const submitCustom = (event) => {

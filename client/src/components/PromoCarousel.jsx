@@ -8,8 +8,11 @@ const DURATION = 1400 // lama animasi geser, sengaja pelan (ms)
 // supaya setelah slide terakhir tetap masuk dari kanan, bukan mundur ke kiri.
 // onCta dipanggil saat tombol slide (atau gambarnya) diklik; ctaLabel mengatur teks tombol.
 export default function PromoCarousel({ slides, onCta, ctaLabel = 'Pakai Voucher' }) {
+  // Nomor slide yang sedang tampil, mulai dari 0.
   const [index, setIndex] = useState(0)
+  // false sebentar saat melompat diam-diam dari slide salinan ke slide pertama.
   const [animate, setAnimate] = useState(true)
+  // true saat mouse atau fokus ada di carousel, supaya slide berhenti bergeser.
   const [paused, setPaused] = useState(false)
   const busy = useRef(false)
   const track = [...slides, slides[0]]
@@ -55,6 +58,7 @@ export default function PromoCarousel({ slides, onCta, ctaLabel = 'Pakai Voucher
   }
 
   // Animasi dimatikan lalu dinyalakan lagi setelah lompatan tanpa transisi.
+  // Arti [animate, index]: effect dicek ulang setiap kali salah satunya berubah.
   useEffect(() => {
     if (!animate && index === 0) {
       const id = requestAnimationFrame(() => setAnimate(true))
@@ -62,6 +66,8 @@ export default function PromoCarousel({ slides, onCta, ctaLabel = 'Pakai Voucher
     }
   }, [animate, index])
 
+  // Menggeser slide otomatis setiap INTERVAL.
+  // Arti [paused, next]: timer dipasang ulang saat carousel dijeda atau dilanjutkan.
   useEffect(() => {
     if (paused) return
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches

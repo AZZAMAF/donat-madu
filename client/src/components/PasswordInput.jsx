@@ -3,6 +3,7 @@ import Icon from './Icon'
 
 // Input password dengan tombol mata untuk menampilkan/menyembunyikan isi.
 export default function PasswordInput({ value, onChange, className = '', autoComplete, id }) {
+  // true kalau password sedang ditampilkan sebagai teks biasa.
   const [visible, setVisible] = useState(false)
   return (
     <div className="relative">

@@ -123,7 +123,9 @@ const STEPS = ['Menunggu Konfirmasi', 'Diproses', 'Dikirim', 'Selesai']
 function OrdersTab({ orders }) {
   const { addToCart, getProduct } = useShop()
   const navigate = useNavigate()
+  // Filter status pesanan yang sedang dipilih.
   const [filter, setFilter] = useState('Semua')
+  // Nomor pesanan yang detailnya sedang terbuka. Awalnya pesanan terbaru.
   const [openOrder, setOpenOrder] = useState(orders[0]?.id ?? null)
   const shown = filter === 'Semua' ? orders : orders.filter((o) => (filter === 'Aktif' ? !['Selesai', 'Dibatalkan'].includes(o.status) : o.status === filter))
 
@@ -211,7 +213,9 @@ const EMPTY_ADDRESS = { label: 'Rumah', recipient: '', phone: '', address: '', i
 function AddressTab() {
   const { user, saveAddress, deleteAddress, setDefaultAddress, showToast } = useShop()
   const addresses = user.addresses ?? []
+  // Alamat yang sedang ditambah atau diedit. null artinya form tertutup.
   const [form, setForm] = useState(null)
+  // Pesan error form alamat. '' artinya tidak ada.
   const [error, setError] = useState('')
 
   const open = (address) => {
@@ -287,6 +291,7 @@ function AddressTab() {
 
 function AccountTab() {
   const { user, updateProfile, showToast } = useShop()
+  // Isi form data diri, awalnya dari akun yang sedang masuk.
   const [form, setForm] = useState({ name: user.name, phone: user.phone ?? '' })
 
   const save = (event) => {
