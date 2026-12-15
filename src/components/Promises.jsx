@@ -5,8 +5,8 @@ import SectionHeading from './SectionHeading'
 // Mengikuti Figma: heading di tengah, 3 kartu putih rounded dengan ikon dalam lingkaran kuning pucat.
 export default function Promises() {
   return (
-    <section id="about" className="bg-bg-cream px-6 py-24 sm:px-10 lg:px-16">
-      <div className="mx-auto max-w-[1100px]">
+    <section id="about" className="bg-bg-cream px-6 py-16 sm:px-10 md:py-24 lg:px-16">
+      <div className="mx-auto max-w-[1200px]">
         <div className="mb-12">
           <SectionHeading eyebrow={PROMISES.eyebrow} title={PROMISES.title} align="center" />
         </div>

@@ -16,8 +16,8 @@ export default function Footer() {
     <>
       {/* CTA banner: kartu cream polos dengan border tipis, tanpa ornamen. */}
       {showCta && (
-        <section className="bg-bg-cream px-6 pb-20 pt-4 sm:px-10 lg:px-16">
-          <div data-reveal className="relative mx-auto flex max-w-[1100px] flex-col items-start justify-between gap-8 overflow-hidden rounded-[28px] border border-neutral-dark/10 bg-[#FFFDF8] px-8 py-12 shadow-[0_4px_16px_rgba(59,42,30,0.06)] sm:px-12 md:flex-row md:items-center">
+        <section className="bg-bg-cream px-6 pb-16 pt-4 sm:px-10 md:pb-24 lg:px-16">
+          <div data-reveal className="relative mx-auto flex max-w-[1200px] flex-col items-start justify-between gap-8 overflow-hidden rounded-[28px] border border-neutral-dark/10 bg-[#FFFDF8] px-8 py-12 shadow-[0_4px_16px_rgba(59,42,30,0.06)] sm:px-12 md:flex-row md:items-center">
             <div className="relative">
               <h2 className="mb-3 font-headline text-3xl leading-tight -tracking-[0.02em] text-neutral-dark sm:text-[40px]">
                 {CTA_BANNER.title}
@@ -35,7 +35,7 @@ export default function Footer() {
       )}
 
       <footer id="contact" className="bg-choco-dark px-6 py-16 text-white sm:px-10 lg:px-16">
-        <div className="mx-auto grid max-w-[1280px] gap-10 md:grid-cols-[1.4fr_0.6fr_0.9fr]">
+        <div className="mx-auto grid max-w-[1200px] gap-10 md:grid-cols-[1.4fr_0.6fr_0.9fr]">
           <div>
             <p className="mb-4 font-headline text-3xl">{BRAND}</p>
             <p className="max-w-sm leading-relaxed text-white/60">{FOOTER.tagline}</p>
@@ -71,7 +71,7 @@ export default function Footer() {
           </div>
         </div>
 
-        <div className="mx-auto mt-12 max-w-[1280px] border-t border-white/10 pt-6 text-sm text-white/45">
+        <div className="mx-auto mt-12 max-w-[1200px] border-t border-white/10 pt-6 text-sm text-white/45">
           {FOOTER.copyright}
         </div>
       </footer>

@@ -23,8 +23,8 @@ export default function Wishlist() {
   const selesai = items.filter((item) => item.done).length
 
   return (
-    <section id="wishlist" className="bg-bg-cream px-6 py-24 sm:px-10 lg:px-16">
-      <div className="mx-auto grid max-w-[1280px] items-start gap-10 lg:grid-cols-[0.9fr_1.1fr]">
+    <section id="wishlist" className="bg-bg-cream px-6 py-16 sm:px-10 md:py-24 lg:px-16">
+      <div className="mx-auto grid max-w-[1200px] items-start gap-10 lg:grid-cols-[0.9fr_1.1fr]">
         <div>
           <SectionHeading eyebrow="Wishlist Donat" title="Donat Apa yang Mau Kamu Coba?" />
           <p className="mt-4 max-w-md leading-relaxed text-neutral-dark/65">

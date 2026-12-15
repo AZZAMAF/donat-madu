@@ -6,7 +6,7 @@ export default function PageShell({ eyebrow, title, description, breadcrumb = []
   return (
     <div className="min-h-[60vh] bg-bg-cream">
       <section className="border-b border-neutral-dark/10 bg-cream-deep px-6 pb-10 pt-8 sm:px-10 lg:px-16">
-        <div className="mx-auto max-w-[1280px]">
+        <div className="mx-auto max-w-[1200px]">
           <nav aria-label="Breadcrumb" className="mb-6 text-sm text-neutral-dark/60">
             <ol className="flex flex-wrap items-center gap-2">
               <li>
@@ -35,7 +35,7 @@ export default function PageShell({ eyebrow, title, description, breadcrumb = []
         </div>
       </section>
       <div className="px-6 py-12 sm:px-10 lg:px-16">
-        <div className="mx-auto max-w-[1280px]">{children}</div>
+        <div className="mx-auto max-w-[1200px]">{children}</div>
       </div>
     </div>
   )

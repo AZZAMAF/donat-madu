@@ -17,10 +17,9 @@ export default function Hero() {
             <a href={HERO.primaryCta.href} className="inline-flex h-12 items-center rounded-full bg-primary px-7 font-semibold text-neutral-dark transition hover:bg-primary-dark focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent-dark">{HERO.primaryCta.label}</a>
             <a href={HERO.secondaryCta.href} className="inline-flex h-12 items-center rounded-full border border-neutral-dark/50 px-7 font-semibold text-neutral-dark transition hover:bg-neutral-dark/5 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent-dark">{HERO.secondaryCta.label}</a>
           </div>
-          <div style={{ '--rise-delay': '360ms' }} className="animate-rise flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs font-medium text-neutral-dark/60 sm:text-sm">
-            <span className="text-primary" aria-hidden="true">★</span>
-            <span>{HERO.rating}</span>
-            <span className="text-neutral-dark/30" aria-hidden="true">•</span>
+          <div style={{ '--rise-delay': '360ms' }} className="animate-rise flex flex-col items-center justify-center gap-x-2 gap-y-1 text-xs sm:flex-row font-medium text-neutral-dark/60 sm:text-sm">
+            <span className="flex items-center gap-2"><span className="text-primary" aria-hidden="true">★</span>{HERO.rating}</span>
+            <span className="hidden text-neutral-dark/30 sm:inline" aria-hidden="true">•</span>
             <span>{HERO.deliveryNote}</span>
           </div>
         </div>

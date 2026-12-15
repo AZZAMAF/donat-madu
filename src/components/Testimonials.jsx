@@ -5,8 +5,8 @@ import SectionHeading from './SectionHeading'
 // Mengikuti Figma: latar cream, 3 kartu putih rounded, bintang oranye, kutipan, lalu nama & peran.
 export default function Testimonials() {
   return (
-    <section className="bg-bg-cream px-6 py-24 sm:px-10 lg:px-16">
-      <div className="mx-auto max-w-[1100px]">
+    <section className="bg-bg-cream px-6 py-16 sm:px-10 md:py-24 lg:px-16">
+      <div className="mx-auto max-w-[1200px]">
         <SectionHeading eyebrow={TESTIMONIALS.eyebrow} title={TESTIMONIALS.title} align="center" />
 
         <div className="mt-12 grid gap-6 md:grid-cols-3">

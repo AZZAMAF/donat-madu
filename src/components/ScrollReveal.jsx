@@ -22,18 +22,23 @@ export default function ScrollReveal() {
         el.removeAttribute('data-reveal')
         el.classList.remove('is-visible')
         el.style.removeProperty('--reveal-delay')
-      }, 800 + delay)
+      }, 700 + delay)
     }
 
+    // Elemen yang masuk layar bersamaan (satu baris kartu) muncul bergantian dari kiri ke kanan.
+    // Elemen yang masuk sendirian langsung tampil tanpa jeda.
     const io = new IntersectionObserver(
       (entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return
+        const entering = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top || a.boundingClientRect.left - b.boundingClientRect.left)
+        entering.forEach((entry, i) => {
           io.unobserve(entry.target)
+          entry.target.style.setProperty('--reveal-delay', `${Math.min(i, 5) * 70}ms`)
           show(entry.target)
         })
       },
-      { rootMargin: '0px 0px -8% 0px', threshold: 0.12 },
+      { rootMargin: '0px 0px -10% 0px', threshold: 0.15 },
     )
 
     // Penanda disimpan per efek (WeakSet), bukan sebagai atribut di DOM. Kalau pakai atribut,
@@ -44,10 +49,6 @@ export default function ScrollReveal() {
       root.querySelectorAll('[data-reveal]').forEach((el) => {
         if (watched.has(el)) return
         watched.add(el)
-        // Urutan di antara saudara yang juga punya data-reveal → jeda bergantian (maks 4 langkah).
-        const siblings = el.parentElement ? [...el.parentElement.children].filter((c) => c.hasAttribute('data-reveal')) : [el]
-        const index = Math.max(0, siblings.indexOf(el))
-        el.style.setProperty('--reveal-delay', `${(index % 4) * 90}ms`)
         io.observe(el)
       })
     }

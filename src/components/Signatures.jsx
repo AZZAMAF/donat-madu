@@ -14,14 +14,15 @@ const IMAGES = { '01': berry, '02': golden, '03': matcha, '04': choco }
 // dengan badge nomor, teks di atas, donat di bawah, dan ornamen swirl transparan.
 export default function Signatures() {
   return (
-    <section id="menu" className="bg-cream-deep px-6 py-24 sm:px-10 lg:px-16">
+    <section id="menu" className="bg-cream-deep px-6 py-16 sm:px-10 md:py-24 lg:px-16">
       <div className="mx-auto max-w-[1200px]">
-        <div className="mb-14 flex flex-col items-center">
+        <div className="mb-10 flex flex-col items-center md:mb-14">
           <SectionHeading eyebrow={SIGNATURES.eyebrow} title={SIGNATURES.title} align="center" />
-          <p className="mt-4 max-w-[560px] text-center text-neutral-dark/65">{SIGNATURES.description}</p>
+          <p data-reveal className="mt-4 max-w-[560px] text-center text-neutral-dark/65">{SIGNATURES.description}</p>
         </div>
 
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+        {/* Di HP kartu digeser ke samping (snap), di layar lebar jadi grid. */}
+        <div className="-mx-6 flex snap-x snap-mandatory gap-4 overflow-x-auto px-6 pb-4 [scrollbar-width:none] sm:mx-0 sm:grid sm:grid-cols-2 sm:gap-5 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-4 [&::-webkit-scrollbar]:hidden">
           {SIGNATURES.items.map((item) => {
             const to = item.productId ? `/menu/${item.productId}` : '/#menu-list'
             return (
@@ -30,7 +31,7 @@ export default function Signatures() {
                 data-reveal
                 to={to}
                 aria-label={`${item.title}, lihat donat`}
-                className="group relative isolate flex min-h-[457px] flex-col overflow-hidden rounded-[30px] p-6 shadow-[0_8px_12px_-2px_rgba(0,0,0,0.1),0_3px_5px_-3px_rgba(0,0,0,0.1)] transition duration-300 hover:-translate-y-2 hover:shadow-xl"
+                className="group relative isolate flex min-h-[400px] w-[78%] shrink-0 snap-center flex-col sm:min-h-[457px] sm:w-auto overflow-hidden rounded-[30px] p-6 shadow-[0_8px_12px_-2px_rgba(0,0,0,0.1),0_3px_5px_-3px_rgba(0,0,0,0.1)] transition duration-300 hover:-translate-y-2 hover:shadow-xl"
                 style={{ backgroundColor: item.accent }}
               >
                 <img
