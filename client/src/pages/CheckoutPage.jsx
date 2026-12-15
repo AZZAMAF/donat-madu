@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
 import EmptyState from '../components/EmptyState'
 import Icon from '../components/Icon'
 import OrderSummary from '../components/OrderSummary'
@@ -44,6 +44,13 @@ export default function CheckoutPage() {
         <EmptyState title="Belum ada yang mau di-checkout" description="Tambahkan donat ke keranjang dulu, ya." />
       </PageShell>
     )
+  }
+
+  // Checkout wajib login. Dicek di halaman ini, bukan di tombolnya, supaya berlaku dari mana pun
+  // pelanggan datang. ?redirect=/checkout membuat pelanggan kembali ke sini setelah masuk atau daftar.
+  // replace: tombol Back tidak memantul lagi ke checkout.
+  if (!user) {
+    return <Navigate to="/login?redirect=/checkout" replace />
   }
 
   const update = (field) => (event) => {
@@ -95,12 +102,6 @@ export default function CheckoutPage() {
       description="Isi data pengiriman, cek ringkasan, lalu pesananmu dikirim ke WhatsApp Madu Donut."
       breadcrumb={[{ label: 'Keranjang', to: '/keranjang' }, { label: 'Checkout' }]}
     >
-      {!user && (
-        <p className="mb-6 rounded-[12px] bg-primary/15 px-4 py-3 text-sm text-neutral-dark">
-          Sudah punya akun? <Link to="/login?redirect=/checkout" className="font-semibold underline">Masuk</Link> supaya pesanan tersimpan di riwayat profilmu.
-        </p>
-      )}
-
       <form onSubmit={submit} noValidate className="grid items-start gap-8 lg:grid-cols-[1fr_400px]">
         <div className="flex flex-col gap-6">
           <fieldset className="rounded-[16px] border border-neutral-dark/10 bg-white p-6">

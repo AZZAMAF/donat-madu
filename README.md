@@ -130,6 +130,7 @@ Login dan halaman admin masih **simulasi** di `localStorage`, belum tersambung k
 
 - **Edit, tambah, dan hapus produk di admin hanya berlaku di browser itu.** Checkout tetap memakai harga dari database, dan produk buatan admin ditolak dengan pesan "Produk tidak tersedia".
 - **Sebelum demo checkout, buka Admin > Produk, lalu klik "Reset data awal"** supaya menu yang tampil berasal dari database. Kosongkan juga keranjang yang berisi produk editan admin.
+- Checkout wajib login, tapi pengecekannya hanya di frontend. Server belum mengecek login, jadi `user_id` di tabel `orders` masih NULL.
 - Ubah status dan pembatalan pesanan hanya berubah di layar. Di database statusnya tetap `pending`.
 - Admin hanya melihat pesanan yang dibuat di browser yang sama.
 - Aturan voucher ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya.
