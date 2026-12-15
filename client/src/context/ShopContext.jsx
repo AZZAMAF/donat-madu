@@ -1,15 +1,20 @@
+import { createAuthClient } from 'better-auth/client'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { ADMIN_ACCOUNT, API_URL, DEMO_CUSTOMER, STORAGE_KEYS } from '../data/store'
+import { API_URL, STORAGE_KEYS } from '../data/store'
 import useLocalStorage from '../hooks/useLocalStorage'
 
 // Semua data yang dipakai bersama oleh banyak halaman ada di sini:
 // produk, keranjang, wishlist, akun, pesanan, dan voucher yang sedang dipakai.
 //
-// Yang dari database (lewat server): daftar menu dan penyimpanan pesanan baru.
-// Yang masih simulasi di localStorage: akun, edit produk admin, ubah status, dan pembatalan.
+// Yang dari database (lewat server): daftar menu, login, dan penyimpanan pesanan baru.
+// Yang masih simulasi di localStorage: alamat, edit data diri, edit produk admin, ubah status, dan pembatalan.
 //
 // useLocalStorage dipakai seperti useState, tapi isinya tidak hilang saat halaman di-refresh.
 const ShopContext = createContext(null)
+
+// Penghubung ke Better Auth di server. Isinya fungsi siap pakai: signUp, signIn, signOut, getSession.
+// Cookie login dikirim dan disimpan otomatis, jadi kita tidak perlu mengurusnya sendiri.
+const authClient = createAuthClient({ baseURL: API_URL })
 
 export function ShopProvider({ children }) {
   // --- PRODUK ---
@@ -139,93 +144,124 @@ export function ShopProvider({ children }) {
     }
   }
 
-  // --- AKUN (SIMULASI, tersimpan di localStorage) ---
-  // Semua akun yang pernah daftar di browser ini.
-  const [users, setUsers] = useLocalStorage(STORAGE_KEYS.users, [])
-  // "Ingat saya" dimatikan: sesi hanya bertahan selama tab browser masih terbuka
-  // (sessionStorage hilang saat tab ditutup). Dicek sekali sebelum sesi dibaca.
-  // useState dipakai hanya karena fungsinya jalan di render pertama, nilainya tidak dipakai.
-  useState(() => {
-    try {
-      if (localStorage.getItem(STORAGE_KEYS.remember) === 'false' && !sessionStorage.getItem(STORAGE_KEYS.remember)) {
-        localStorage.removeItem(STORAGE_KEYS.session)
-      }
-    } catch {
-      // localStorage tidak tersedia, abaikan
-    }
-  })
-  // Akun yang sedang masuk. null artinya belum login.
-  const [user, setUser] = useLocalStorage(STORAGE_KEYS.session, null)
+  // --- AKUN (LOGIN ASLI LEWAT BETTER AUTH) ---
+  // Data akun dari server: id, name, email, phone, role. null artinya belum login.
+  // Password tidak pernah disimpan di sini. Bukti login berupa cookie yang dijaga browser.
+  const [account, setAccount] = useState(null)
+  // true selama kita belum tahu apakah pengunjung sudah login. Dipakai App.jsx supaya
+  // halaman profil tidak langsung melempar ke login saat di-refresh.
+  const [isSessionLoading, setIsSessionLoading] = useState(true)
+  // Alamat dan perubahan data diri, masih simulasi di browser ini.
+  // Dipisah per email, contoh: { 'budi@example.com': { phone: '0812...', addresses: [] } }.
+  const [profiles, setProfiles] = useLocalStorage(STORAGE_KEYS.profiles, {})
   // Email terakhir yang dipakai masuk, untuk mengisi form login otomatis.
   const [lastEmail, setLastEmail] = useLocalStorage(STORAGE_KEYS.lastEmail, '')
 
-  // Menandai akun sebagai sedang masuk. Dipanggil oleh register, login, dan loginWithGoogle.
-  const startSession = (account, remember = true) => {
+  // Akun yang dipakai semua halaman: data dari server ditambah data profil di browser ini.
+  let user = null
+  if (account) {
+    // role ditulis paling akhir supaya selalu memakai role dari server.
+    user = { ...account, ...profiles[account.email], role: account.role }
+  }
+
+  // Menanyakan ke server: "cookie ini milik siapa?", supaya tetap login setelah refresh.
+  // Kapan jalan: satu kali, setelah tampilan pertama muncul.
+  // Arti dependency array []: tidak ada nilai yang dipantau, jadi tidak diulang saat state berubah.
+  useEffect(() => {
+    const loadSession = async () => {
+      // Data login simulasi versi lama berisi password asli, jadi dihapus dari browser.
+      localStorage.removeItem('madu_donat_users')
+      localStorage.removeItem('madu_donat_session')
+      localStorage.removeItem('madu_donat_remember')
+
+      try {
+        // data bernilai null kalau belum login.
+        const { data } = await authClient.getSession()
+        if (data) {
+          setAccount(data.user)
+        }
+      } catch (sessionError) {
+        // Masuk ke sini kalau server mati. Pengunjung dianggap belum login.
+        console.error('Gagal membaca session:', sessionError)
+      } finally {
+        setIsSessionLoading(false)
+      }
+    }
+
+    loadSession()
+  }, [])
+
+  // Mendaftarkan akun baru. Better Auth langsung membuat session, jadi tidak perlu login lagi.
+  // Hasilnya { ok: true } kalau berhasil, atau { ok: false, message } kalau gagal.
+  const register = async ({ name, email, phone, password }) => {
     try {
-      localStorage.setItem(STORAGE_KEYS.remember, String(remember))
-      sessionStorage.setItem(STORAGE_KEYS.remember, '1')
-    } catch {
-      // abaikan
+      const { data, error: authError } = await authClient.signUp.email({
+        name: name.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
+        password: password,
+      })
+      if (authError) {
+        // Pesan dari Better Auth berbahasa Inggris, jadi kita tulis sendiri berdasarkan kodenya.
+        if (authError.code === 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL') {
+          return { ok: false, message: 'Email sudah terdaftar. Silakan masuk.' }
+        }
+        return { ok: false, message: 'Pendaftaran gagal. Coba lagi.' }
+      }
+      setAccount(data.user)
+      setLastEmail(data.user.email)
+      return { ok: true }
+    } catch (networkError) {
+      console.error('Gagal mendaftar:', networkError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
     }
-    setLastEmail(account.email)
-    setUser(withoutPassword(account))
   }
 
-  // Mendaftarkan akun baru, lalu langsung masuk. Email yang sudah terdaftar ditolak.
-  const register = ({ name, email, phone, password }) => {
-    const cleanEmail = email.trim().toLowerCase()
-    if (cleanEmail === ADMIN_ACCOUNT.email || users.some((u) => u.email === cleanEmail)) {
-      return { ok: false, message: 'Email sudah terdaftar. Silakan masuk.' }
+  // Masuk dengan email dan password. Password dicek di server, bukan di browser.
+  // remember false: cookie hilang saat browser ditutup.
+  const login = async (email, password, remember = true) => {
+    try {
+      const { data, error: authError } = await authClient.signIn.email({
+        email: email.trim(),
+        password: password,
+        rememberMe: remember,
+      })
+      if (authError) {
+        // Pesannya sama untuk email maupun password yang salah,
+        // supaya orang tidak bisa mencari tahu email mana yang terdaftar.
+        if (authError.status === 401) {
+          return { ok: false, message: 'Email atau password salah.' }
+        }
+        return { ok: false, message: 'Gagal masuk. Coba lagi.' }
+      }
+      setAccount(data.user)
+      setLastEmail(data.user.email)
+      return { ok: true, role: data.user.role }
+    } catch (networkError) {
+      console.error('Gagal masuk:', networkError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
     }
-    const newUser = { name: name.trim(), email: cleanEmail, phone: phone.trim(), password, address: '', role: 'customer', provider: 'email', addresses: [] }
-    setUsers([...users, newUser])
-    startSession(newUser)
-    return { ok: true }
   }
 
-  // Masuk dengan email dan password (simulasi, dicek di browser).
-  const login = (email, password, remember = true) => {
-    const cleanEmail = email.trim().toLowerCase()
-    if (cleanEmail === ADMIN_ACCOUNT.email && password === ADMIN_ACCOUNT.password) {
-      startSession(ADMIN_ACCOUNT, remember)
-      return { ok: true, role: 'admin' }
+  // Keluar dari akun. Session di database ikut dihapus, jadi cookie lama tidak bisa dipakai lagi.
+  const logout = async () => {
+    try {
+      const { error: authError } = await authClient.signOut()
+      if (authError) {
+        showToast('Gagal keluar. Coba lagi.')
+        return
+      }
+      setAccount(null)
+    } catch (networkError) {
+      // Akun tidak dihapus dari layar, karena di server pengguna sebenarnya masih login.
+      console.error('Gagal keluar:', networkError)
+      showToast('Gagal keluar. Coba lagi.')
     }
-    // Akun pelanggan demo dibuat otomatis saat pertama kali dipakai.
-    let list = users
-    if (cleanEmail === DEMO_CUSTOMER.email && !users.some((u) => u.email === DEMO_CUSTOMER.email)) {
-      list = [...users, DEMO_CUSTOMER]
-      setUsers(list)
-    }
-    const found = list.find((u) => u.email === cleanEmail && u.password === password)
-    if (!found) {
-      const known = cleanEmail === ADMIN_ACCOUNT.email || list.some((u) => u.email === cleanEmail)
-      return { ok: false, message: known ? 'Password salah. Coba lagi.' : 'Email tidak terdaftar. Cek lagi ejaannya atau daftar akun baru.' }
-    }
-    startSession(found, remember)
-    return { ok: true, role: found.role }
   }
 
-  // Login Google: data profil (nama, email, foto) datang dari Google atau dari mode demo.
-  // Kalau email belum pernah terdaftar, akun baru dibuat otomatis.
-  const loginWithGoogle = ({ name, email, picture }) => {
-    const cleanEmail = email.trim().toLowerCase()
-    const existing = users.find((u) => u.email === cleanEmail)
-    const account = existing
-      ? { ...existing, picture: picture || existing.picture, provider: 'google' }
-      : { name, email: cleanEmail, phone: '', address: '', picture, role: 'customer', provider: 'google', addresses: [] }
-    setUsers(existing ? users.map((u) => (u.email === cleanEmail ? account : u)) : [...users, account])
-    startSession(account)
-    return { ok: true, role: account.role }
-  }
-
-  // Keluar dari akun.
-  const logout = () => setUser(null)
-
-  // Mengubah data akun yang sedang masuk, di sesi dan di daftar semua akun.
+  // Mengubah data diri atau alamat (simulasi, hanya di browser ini, tabel user tidak berubah).
   const updateProfile = (changes) => {
-    const updated = { ...user, ...changes }
-    setUser(updated)
-    setUsers(users.map((u) => (u.email === user.email ? { ...u, ...changes } : u)))
+    setProfiles({ ...profiles, [account.email]: { ...profiles[account.email], ...changes } })
   }
 
   // --- ALAMAT TERSIMPAN (milik user yang sedang masuk) ---
@@ -267,6 +303,8 @@ export function ShopProvider({ children }) {
 
       const response = await fetch(`${API_URL}/api/orders`, {
         method: 'POST',
+        // Tanpa ini browser tidak mengirim cookie login ke port lain, dan server menjawab 401.
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           customerName: orderData.customer.name,
@@ -280,6 +318,14 @@ export function ShopProvider({ children }) {
         }),
       })
       const data = await response.json()
+
+      // 401 artinya login sudah tidak berlaku, misalnya session habis. Akun dikosongkan, lalu
+      // CheckoutPage otomatis mengarahkan ke halaman login. Keranjang tidak disentuh.
+      if (response.status === 401) {
+        setAccount(null)
+        showToast('Sesi kamu habis. Silakan masuk lagi.')
+        return { ok: false, message: data.message }
+      }
 
       // Pesanan ditolak server. Keranjang tidak dikosongkan supaya pelanggan bisa memperbaikinya.
       if (!response.ok) {
@@ -340,18 +386,12 @@ export function ShopProvider({ children }) {
     cart, isCartOpen, setIsCartOpen, addToCart, removeFromCart, changeQty, clearCart, totalQty,
     voucherCode, setVoucherCode,
     wishlist, isWishlisted, toggleWishlist,
-    user, lastEmail, register, login, loginWithGoogle, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
+    user, isSessionLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
     orders, placeOrder, updateOrderStatus, cancelOrder, getOrder,
     toast, showToast,
   }
 
   return <ShopContext.Provider value={value}>{children}</ShopContext.Provider>
-}
-
-// Membuang password sebelum akun disimpan sebagai sesi.
-function withoutPassword(account) {
-  const { password: _password, ...rest } = account
-  return rest
 }
 
 // Dipakai halaman dan komponen untuk mengambil data dari ShopContext.

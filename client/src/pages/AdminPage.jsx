@@ -6,7 +6,6 @@ import StatusBadge from '../components/StatusBadge'
 import Toast from '../components/Toast'
 import { useShop } from '../context/ShopContext'
 import { BRAND } from '../data/content'
-import { ADMIN_ACCOUNT } from '../data/store'
 import { categoryLabel, formatRupiah, formatTanggal } from '../utils/format'
 import { ORDER_STATUSES } from '../utils/order'
 
@@ -20,7 +19,8 @@ const TABS = [
 ]
 
 // Dashboard admin punya route sendiri (/admin) dan tampilan terpisah dari toko.
-// SIMULASI: pengecekan role hanya di browser. Di dunia nyata wajib dicek di server.
+// Login dan role admin berasal dari server, tapi isi dashboard masih simulasi di localStorage.
+// Kalau nanti dashboard mengubah database, role wajib dicek lagi di server.
 export default function AdminPage() {
   const { user, logout } = useShop()
   // Tab admin yang sedang dibuka.
@@ -75,9 +75,10 @@ function AdminLogin() {
   // Pesan error login. '' artinya tidak ada.
   const [error, setError] = useState('')
 
-  const submit = (event) => {
+  // async karena email dan password dicek di server.
+  const submit = async (event) => {
     event.preventDefault()
-    const result = login(email, password)
+    const result = await login(email, password)
     if (!result.ok) setError(result.message)
     else if (result.role !== 'admin') setError('Akun ini bukan akun admin.')
   }
@@ -93,12 +94,6 @@ function AdminLogin() {
           <label className="text-sm font-semibold text-neutral-dark">Password<div className="mt-1"><PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass} /></div></label>
           {error && <p role="alert" className="text-sm text-accent-red">{error}</p>}
           <button type="submit" className="mt-2 h-11 rounded-full bg-neutral-dark font-semibold text-white hover:bg-choco-dark">Masuk</button>
-        </div>
-        <div className="mt-5 rounded-[12px] bg-cream-deep p-3 text-xs text-neutral-dark/75">
-          <p className="mb-1 font-bold text-neutral-dark">Akun admin demo (simulasi)</p>
-          <p>Email: <span className="font-semibold text-neutral-dark">{ADMIN_ACCOUNT.email}</span></p>
-          <p className="mb-3">Password: <span className="font-semibold text-neutral-dark">{ADMIN_ACCOUNT.password}</span></p>
-          <button type="button" onClick={() => login(ADMIN_ACCOUNT.email, ADMIN_ACCOUNT.password)} className="w-full rounded-full bg-neutral-dark py-2 font-semibold text-white hover:bg-accent-dark">Masuk sebagai Admin</button>
         </div>
         <Link to="/" className="mt-4 inline-block text-sm font-semibold text-accent-dark hover:underline">← Kembali ke toko</Link>
       </form>
