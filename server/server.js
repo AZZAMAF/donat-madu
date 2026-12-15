@@ -1,5 +1,7 @@
 import express from 'express'
 import cors from 'cors'
+import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
+import { auth } from './auth.js'
 import pool from './db.js'
 import { VOUCHERS, calculateDiscount } from './vouchers.js'
 
@@ -9,7 +11,13 @@ const PORT = process.env.PORT || 3001
 const SHIPPING_FEE = 10000
 
 // Browser memblokir request antar port yang berbeda (5173 ke 3001) kalau server tidak mengizinkan.
-app.use(cors({ origin: 'http://localhost:5173' }))
+// credentials: true mengizinkan browser ikut mengirim cookie login.
+app.use(cors({ origin: 'http://localhost:5173', credentials: true }))
+
+// Semua alamat /api/auth/... (daftar, login, logout, baca session) diurus Better Auth.
+// Harus di atas express.json(), karena Better Auth perlu membaca body request sendiri.
+app.all('/api/auth/*splat', toNodeHandler(auth))
+
 // Mengubah body JSON dari request menjadi object JavaScript di req.body.
 app.use(express.json())
 
@@ -51,9 +59,25 @@ app.get('/api/menu', async (req, res) => {
   }
 })
 
-// POST /api/orders: menyimpan pesanan dari halaman checkout.
+// POST /api/orders: menyimpan pesanan dari halaman checkout. Wajib login.
 app.post('/api/orders', async (req, res) => {
-  // 1. Ambil input. Harga tidak diambil dari sini karena angka dari browser bisa dipalsukan.
+  // 1. Cek login. Better Auth membaca cookie dari request, lalu mencari session-nya di database.
+  //    Dicek di server karena pengecekan di frontend bisa dilewati, misalnya memakai curl.
+  let session
+  try {
+    session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+  } catch (error) {
+    console.error('Gagal membaca session:', error)
+    return res.status(500).json({ message: 'Pesanan gagal disimpan. Coba lagi.' })
+  }
+  // session bernilai null kalau cookie tidak ada, palsu, atau sudah kedaluwarsa.
+  if (!session) {
+    return res.status(401).json({ message: 'Kamu harus masuk dulu untuk memesan.' })
+  }
+  // Id user diambil dari session, BUKAN dari body, supaya orang tidak bisa memesan atas nama akun lain.
+  const userId = session.user.id
+
+  // 2. Ambil input. Harga tidak diambil dari sini karena angka dari browser bisa dipalsukan.
   const body = req.body || {}
   const customerName = String(body.customerName || '').trim()
   const customerPhone = String(body.customerPhone || '').trim()
@@ -64,7 +88,7 @@ app.post('/api/orders', async (req, res) => {
   const voucherCode = body.voucherCode || null
   const cartItems = body.items
 
-  // 2. Cek input. Frontend juga mengecek, tapi orang bisa mengirim request tanpa lewat website.
+  // 3. Cek input. Frontend juga mengecek, tapi orang bisa mengirim request tanpa lewat website.
   if (customerName.length < 2) {
     return res.status(400).json({ message: 'Nama wajib diisi.' })
   }
@@ -97,7 +121,7 @@ app.post('/api/orders', async (req, res) => {
   try {
     client = await pool.connect()
 
-    // 3. Ambil nama dan harga asli tiap donat dari database, sambil menghitung subtotal.
+    // 4. Ambil nama dan harga asli tiap donat dari database, sambil menghitung subtotal.
     const orderItems = []
     let subtotal = 0
     for (const cartItem of cartItems) {
@@ -111,7 +135,7 @@ app.post('/api/orders', async (req, res) => {
       subtotal = subtotal + menuItem.price * cartItem.quantity
     }
 
-    // 4. Hitung ongkir, diskon, dan total.
+    // 5. Hitung ongkir, diskon, dan total.
     let shippingFee = 0
     if (deliveryMethod === 'antar') {
       shippingFee = SHIPPING_FEE
@@ -127,20 +151,20 @@ app.post('/api/orders', async (req, res) => {
     }
     const total = subtotal + shippingFee - discount
 
-    // 5. Simpan ke dua tabel. BEGIN membuka transaksi: kalau salah satu INSERT gagal,
+    // 6. Simpan ke dua tabel. BEGIN membuka transaksi: kalau salah satu INSERT gagal,
     //    semuanya dibatalkan, jadi tidak ada pesanan yang tersimpan tanpa isi.
     await client.query('BEGIN')
 
-    // user_id, status, dan created_at tidak diisi di sini, supaya memakai nilai default
-    // dari schema.sql (NULL, 'pending', dan waktu sekarang). RETURNING mengembalikan baris yang baru dibuat.
+    // status dan created_at tidak diisi di sini, supaya memakai nilai default
+    // dari schema.sql ('pending' dan waktu sekarang). RETURNING mengembalikan baris yang baru dibuat.
     const orderResult = await client.query(
       `INSERT INTO orders
-         (order_code, customer_name, customer_phone, customer_address, note,
+         (order_code, user_id, customer_name, customer_phone, customer_address, note,
           delivery_method, payment_method, subtotal, shipping_fee, discount, voucher_code, total)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
       [
-        createOrderCode(), customerName, customerPhone, customerAddress, note,
+        createOrderCode(), userId, customerName, customerPhone, customerAddress, note,
         deliveryMethod, paymentMethod, subtotal, shippingFee, discount, voucherCode, total,
       ]
     )
@@ -158,7 +182,7 @@ app.post('/api/orders', async (req, res) => {
     // COMMIT menyimpan semua perubahan secara permanen.
     await client.query('COMMIT')
 
-    // 6. Kirim pesanan yang tersimpan. Status 201 artinya "data baru berhasil dibuat".
+    // 7. Kirim pesanan yang tersimpan. Status 201 artinya "data baru berhasil dibuat".
     res.status(201).json({ order: order, items: orderItems })
   } catch (error) {
     if (client) {
@@ -176,13 +200,24 @@ app.post('/api/orders', async (req, res) => {
   }
 })
 
-// GET /api/orders/:orderCode: mengambil satu pesanan beserta isinya.
+// GET /api/orders/:orderCode: mengambil satu pesanan beserta isinya. Hanya untuk pemilik pesanan,
+// karena isinya ada nama, nomor HP, dan alamat pembeli.
 app.get('/api/orders/:orderCode', async (req, res) => {
   const orderCode = req.params.orderCode
 
   try {
-    // Dicari lewat order_code, bukan id. Id berurutan (1, 2, 3), jadi orang lain mudah menebaknya.
-    const orderResult = await pool.query('SELECT * FROM orders WHERE order_code = $1', [orderCode])
+    // Cek login dulu, sama seperti di POST /api/orders.
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu untuk melihat pesanan.' })
+    }
+
+    // user_id ikut dicek, jadi pesanan milik orang lain dianggap tidak ada (404).
+    // Kalau dijawab 403, orang jadi tahu bahwa nomor pesanan itu memang ada.
+    const orderResult = await pool.query(
+      'SELECT * FROM orders WHERE order_code = $1 AND user_id = $2',
+      [orderCode, session.user.id]
+    )
     const order = orderResult.rows[0]
     if (!order) {
       return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
