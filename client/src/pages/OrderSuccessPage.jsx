@@ -7,7 +7,7 @@ import PageShell from '../components/PageShell'
 import { useShop } from '../context/ShopContext'
 import { WHATSAPP_NUMBER } from '../data/store'
 import { formatRupiah, formatTanggal } from '../utils/format'
-import { buildWhatsAppText, DELIVERY_METHODS, getOrderStatusText, PAYMENT_METHODS, whatsAppLink } from '../utils/order'
+import { buildWhatsAppText, canPayOrder, DELIVERY_METHODS, getOrderStatusText, PAYMENT_METHODS, whatsAppLink } from '../utils/order'
 import NotFoundPage from './NotFoundPage'
 
 // Kalimat di bawah ucapan terima kasih, mengikuti status pembayaran.
@@ -34,7 +34,7 @@ function getMessage(order) {
 
 export default function OrderSuccessPage() {
   const { orderId } = useParams()
-  const { getOrder, user, checkPayment } = useShop()
+  const { getOrder, user, checkPayment, payOrder } = useShop()
   const order = getOrder(orderId)
 
   // Hanya pesanan online milik akun yang sedang login. COD tidak punya pembayaran online.
@@ -90,6 +90,11 @@ export default function OrderSuccessPage() {
         </div>
 
         <div className="mt-8 flex flex-wrap justify-center gap-3">
+          {canPayOrder(order) && (
+            <button type="button" onClick={() => payOrder(order.id)} className="inline-flex h-12 items-center rounded-full bg-neutral-dark px-6 font-semibold text-white transition hover:bg-choco-dark">
+              Bayar sekarang
+            </button>
+          )}
           {!cancelled && <a
             href={whatsAppLink(WHATSAPP_NUMBER, buildWhatsAppText(order))}
             target="_blank"

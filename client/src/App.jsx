@@ -8,6 +8,7 @@ import HomePage from './pages/HomePage'
 import LoginPage from './pages/LoginPage'
 import NotFoundPage from './pages/NotFoundPage'
 import OrderSuccessPage from './pages/OrderSuccessPage'
+import PaymentPage from './pages/PaymentPage'
 import ProductDetailPage from './pages/ProductDetailPage'
 import ProfilePage from './pages/ProfilePage'
 import PromoPage from './pages/PromoPage'
@@ -30,6 +31,7 @@ export default function App() {
         <Route path="/menu/:id" element={<ProductDetailPage />} />
         <Route path="/keranjang" element={<CartPage />} />
         <Route path="/checkout" element={isSessionLoading ? loadingText : <CheckoutPage />} />
+        <Route path="/bayar/:paymentId" element={isSessionLoading ? loadingText : <PaymentPage />} />
         <Route path="/pesanan-berhasil/:orderId" element={<OrderSuccessPage />} />
         <Route path="/wishlist" element={<WishlistPage />} />
         <Route path="/login" element={isSessionLoading ? loadingText : <LoginPage />} />

@@ -13,7 +13,7 @@ const inputClass =
 
 export default function CheckoutPage() {
   const navigate = useNavigate()
-  const { cart, user, voucherCode, placeOrder } = useShop()
+  const { cart, user, voucherCode, placeOrder, getPaymentUrl, showToast } = useShop()
   const savedAddresses = user?.addresses ?? []
   const mainAddress = savedAddresses.find((a) => a.isDefault)
   // Isi form. Nilai awalnya diambil dari alamat utama atau profil kalau sudah login.
@@ -33,6 +33,11 @@ export default function CheckoutPage() {
   const [submitError, setSubmitError] = useState('')
 
   const totals = calculateTotals(cart, voucherCode, form.delivery)
+
+  // Keranjang sudah kosong karena pesanan berhasil dibuat, dan halaman pembayaran sedang dibuka.
+  if (isSubmitting && cart.length === 0) {
+    return <p className="px-6 py-24 text-center text-neutral-dark/60">Membuka pembayaran...</p>
+  }
 
   if (cart.length === 0) {
     return (
@@ -88,15 +93,34 @@ export default function CheckoutPage() {
       payment: form.payment,
       voucherCode: totals.voucher?.code ?? null,
     })
-    setIsSubmitting(false)
 
     // Pesanan gagal: tampilkan alasannya dan tetap di halaman ini.
     if (!result.ok) {
+      setIsSubmitting(false)
       setSubmitError(result.message)
       return
     }
 
-    navigate(`/pesanan-berhasil/${result.order.id}`)
+    const orderPage = `/pesanan-berhasil/${result.order.id}`
+
+    // COD dibayar di tempat, jadi langsung ke halaman sukses.
+    if (form.payment === 'cod') {
+      navigate(orderPage)
+      return
+    }
+
+    const payment = await getPaymentUrl(result.order.id)
+    // Pembayaran gagal dibuka, tapi pesanannya sudah tersimpan.
+    // Di halaman sukses ada tombol "Bayar sekarang" untuk mencoba lagi.
+    if (!payment.ok) {
+      showToast(payment.message)
+      navigate(orderPage)
+      return
+    }
+
+    // Bukan navigate(), karena alamat pembayaran gateway asli ada di website lain.
+    // replace: tombol Back tidak kembali ke checkout yang keranjangnya sudah kosong.
+    window.location.replace(payment.paymentUrl)
   }
 
   return (

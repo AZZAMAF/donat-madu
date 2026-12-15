@@ -9,7 +9,7 @@ import StatusBadge from '../components/StatusBadge'
 import { useShop } from '../context/ShopContext'
 import { VOUCHERS } from '../data/vouchers'
 import { formatRupiah, formatTanggal } from '../utils/format'
-import { canCancelOrder, getOrderStatusText } from '../utils/order'
+import { canCancelOrder, canPayOrder, getOrderStatusText } from '../utils/order'
 
 const inputClass =
   'w-full rounded-[12px] border border-neutral-dark/20 bg-white px-4 py-3 text-neutral-dark outline-none transition focus:border-secondary'
@@ -122,7 +122,7 @@ export default function ProfilePage() {
 const STEPS = ['Menunggu Konfirmasi', 'Diproses', 'Dikirim', 'Selesai']
 
 function OrdersTab({ orders }) {
-  const { addToCart, getProduct } = useShop()
+  const { addToCart, getProduct, payOrder } = useShop()
   const navigate = useNavigate()
   // Filter status pesanan yang sedang dipilih.
   const [filter, setFilter] = useState('Semua')
@@ -192,6 +192,9 @@ function OrdersTab({ orders }) {
                   </ul>
                   {order.discount > 0 && <p className="mb-2 text-[#4E7A3A]">Hemat {formatRupiah(order.discount)} dengan {order.voucherCode}</p>}
                   <div className="mt-4 flex flex-wrap gap-3">
+                    {canPayOrder(order) && (
+                      <button type="button" onClick={() => payOrder(order.id)} className="rounded-full bg-neutral-dark px-4 py-2 font-semibold text-white hover:bg-choco-dark">Bayar sekarang</button>
+                    )}
                     <Link to={`/pesanan-berhasil/${order.id}`} className="rounded-full border border-neutral-dark/30 px-4 py-2 font-semibold text-neutral-dark hover:bg-neutral-dark/5">Detail pesanan</Link>
                     <button type="button" onClick={() => reorder(order)} className="rounded-full bg-neutral-dark px-4 py-2 font-semibold text-white hover:bg-choco-dark">Pesan lagi</button>
                     <CancelOrderButton order={order} />

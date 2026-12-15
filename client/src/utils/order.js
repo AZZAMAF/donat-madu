@@ -52,6 +52,7 @@ const PAYMENT_STATUS_TEXT = {
   paid: 'Lunas',
   expired: 'Kedaluwarsa',
   failed: 'Gagal',
+  cancelled: 'Dibatalkan',
 }
 
 // Tulisan status yang dilihat pelanggan di halaman sukses dan riwayat pesanan.
@@ -64,9 +65,16 @@ export function getOrderStatusText(order) {
   return PAYMENT_STATUS_TEXT[order.paymentStatus] ?? order.status
 }
 
-// Pelanggan boleh membatalkan selama admin belum memproses pesanan dan pesanan belum lunas.
+// Pelanggan boleh membatalkan selama admin belum memproses pesanan dan pesanan belum dibayar.
 // Pesanan lunas tidak bisa dibatalkan sendiri, karena uangnya harus dikembalikan dulu oleh toko.
-export const canCancelOrder = (order) => order?.status === 'Menunggu Konfirmasi' && order.paymentStatus !== 'paid'
+export function canCancelOrder(order) {
+  if (order?.status !== 'Menunggu Konfirmasi') return false
+  // Pesanan lama di browser belum punya paymentStatus, jadi dianggap belum dibayar.
+  return !order.paymentStatus || order.paymentStatus === 'pending'
+}
+
+// Tombol "Bayar sekarang" hanya untuk pesanan online yang masih menunggu pembayaran.
+export const canPayOrder = (order) => getOrderStatusText(order) === 'Menunggu Pembayaran'
 
 export const PAYMENT_METHODS = [
   { value: 'cod', label: 'Bayar di tempat (COD)' },

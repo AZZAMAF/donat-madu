@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useShop } from '../context/ShopContext'
 import { canCancelOrder } from '../utils/order'
 
-// Pelanggan hanya bisa membatalkan pesanan yang belum dikonfirmasi admin dan belum lunas.
+// Pelanggan hanya bisa membatalkan pesanan yang belum dikonfirmasi admin dan belum dibayar.
 // Konfirmasi dua langkah di dalam halaman (bukan window.confirm) supaya tidak salah klik.
 export default function CancelOrderButton({ order, className = '' }) {
   const { cancelOrder, showToast } = useShop()
@@ -28,10 +28,12 @@ export default function CancelOrderButton({ order, className = '' }) {
       <span className="text-sm font-semibold text-accent-red">Yakin batalkan {order.id}?</span>
       <button
         type="button"
-        onClick={() => {
-          cancelOrder(order.id)
-          showToast(`Pesanan ${order.id} dibatalkan`)
+        onClick={async () => {
+          // Pertanyaan ditutup dulu, supaya tombolnya tidak bisa diklik dua kali.
           setConfirming(false)
+          const result = await cancelOrder(order.id)
+          // Server bisa menolak, misalnya karena pesanan ternyata sudah dibayar.
+          showToast(result.ok ? `Pesanan ${order.id} dibatalkan` : result.message)
         }}
         className="rounded-full bg-accent-red px-4 py-1.5 text-sm font-semibold text-white transition hover:bg-accent-red/90"
       >

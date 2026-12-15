@@ -6,8 +6,8 @@ import useLocalStorage from '../hooks/useLocalStorage'
 // Semua data yang dipakai bersama oleh banyak halaman ada di sini:
 // produk, keranjang, wishlist, akun, pesanan, dan voucher yang sedang dipakai.
 //
-// Yang dari database (lewat server): daftar menu, login, dan penyimpanan pesanan baru.
-// Yang masih simulasi di localStorage: alamat, edit data diri, edit produk admin, ubah status, dan pembatalan.
+// Yang dari database (lewat server): daftar menu, login, pesanan baru, pembayaran, dan pembatalan oleh pembeli.
+// Yang masih simulasi di localStorage: alamat, edit data diri, edit produk admin, dan ubah status oleh admin.
 //
 // useLocalStorage dipakai seperti useState, tapi isinya tidak hilang saat halaman di-refresh.
 const ShopContext = createContext(null)
@@ -389,7 +389,12 @@ export function ShopProvider({ children }) {
         console.error('Gagal mengecek pembayaran:', data.message)
         return
       }
-      setOrders((current) => current.map((o) => (o.id === id ? { ...o, paymentStatus: data.status } : o)))
+      const changes = { paymentStatus: data.status }
+      // Pesanan yang sudah batal di database juga harus tampil batal di halaman lain.
+      if (data.status === 'cancelled') {
+        changes.status = 'Dibatalkan'
+      }
+      setOrders((current) => current.map((o) => (o.id === id ? { ...o, ...changes } : o)))
     } catch (fetchError) {
       console.error('Gagal mengecek pembayaran:', fetchError)
     }
@@ -397,9 +402,59 @@ export function ShopProvider({ children }) {
   // Admin mengganti status pesanan (simulasi, status di database tetap 'pending').
   const updateOrderStatus = (id, status) =>
     setOrders((current) => current.map((o) => (o.id === id ? { ...o, status } : o)))
-  // Pelanggan membatalkan pesanan (simulasi, status di database tetap 'pending').
-  const cancelOrder = (id) =>
-    setOrders((current) => current.map((o) => (o.id === id ? { ...o, status: 'Dibatalkan', cancelledAt: new Date().toISOString() } : o)))
+  // Meminta alamat halaman pembayaran ke server.
+  // Hasilnya { ok: true, paymentUrl } kalau berhasil, atau { ok: false, message } kalau gagal.
+  const getPaymentUrl = async (id) => {
+    try {
+      const response = await fetch(`${API_URL}/api/orders/${id}/pay`, {
+        method: 'POST',
+        credentials: 'include',
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        // Status diperbarui, karena penyebabnya bisa jadi pesanan sudah dibayar di tab lain.
+        checkPayment(id)
+        return { ok: false, message: data.message }
+      }
+      return { ok: true, paymentUrl: data.paymentUrl }
+    } catch (fetchError) {
+      console.error('Gagal membuka pembayaran:', fetchError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
+  // Tombol "Bayar sekarang" di halaman sukses dan riwayat pesanan.
+  const payOrder = async (id) => {
+    const result = await getPaymentUrl(id)
+    if (!result.ok) {
+      showToast(result.message)
+      return
+    }
+    // Bukan navigate(), karena alamat pembayaran gateway asli ada di website lain.
+    window.location.href = result.paymentUrl
+  }
+  // Pelanggan membatalkan pesanan. Disimpan ke database, dan link bayarnya ikut dimatikan.
+  // Hasilnya { ok: true } kalau berhasil, atau { ok: false, message } kalau gagal.
+  const cancelOrder = async (id) => {
+    try {
+      const response = await fetch(`${API_URL}/api/orders/${id}/cancel`, {
+        method: 'POST',
+        credentials: 'include',
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        // Status diperbarui, karena penyebabnya bisa jadi pesanan sudah dibayar di tab lain.
+        checkPayment(id)
+        return { ok: false, message: data.message }
+      }
+      setOrders((current) => current.map((o) => (
+        o.id === id ? { ...o, status: 'Dibatalkan', paymentStatus: 'cancelled', cancelledAt: new Date().toISOString() } : o
+      )))
+      return { ok: true }
+    } catch (fetchError) {
+      console.error('Gagal membatalkan pesanan:', fetchError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
   // Mencari satu pesanan berdasarkan nomornya.
   const getOrder = (id) => orders.find((o) => o.id === id)
 
@@ -409,7 +464,7 @@ export function ShopProvider({ children }) {
     voucherCode, setVoucherCode,
     wishlist, isWishlisted, toggleWishlist,
     user, isSessionLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
-    orders, placeOrder, checkPayment, updateOrderStatus, cancelOrder, getOrder,
+    orders, placeOrder, checkPayment, getPaymentUrl, payOrder, updateOrderStatus, cancelOrder, getOrder,
     toast, showToast,
   }
 
