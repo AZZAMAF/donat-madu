@@ -3,6 +3,9 @@
 Dokumen ini menjelaskan perubahan di branch `feature/halaman-ecommerce`,
 supaya developer atau AI agent lain bisa langsung paham struktur dan alurnya.
 
+> Dokumen ini adalah catatan versi awal, sebelum ada backend. Cara menjalankan, login, dan pembayaran
+> yang berlaku sekarang ada di [README](../README.md).
+
 ## Daftar commit
 
 | Commit | Isi |
@@ -50,7 +53,7 @@ src/
   components/             (baru) PageShell, EmptyState, OrderSummary, VoucherInput,
                           PromoCarousel, StatusBadge, Toast, ScrollManager
   data/vouchers.js        daftar voucher, slide promo, ongkir
-  data/store.js           nomor WhatsApp, akun admin demo, nama key localStorage
+  data/store.js           nomor WhatsApp, nama key localStorage
   utils/format.js         formatRupiah(), formatTanggal()
   utils/order.js          calculateTotals(), checkVoucher(), buildWhatsAppText(), status pesanan
 ```
@@ -121,13 +124,9 @@ npm run dev   # terminal 2, buka http://localhost:5173
 npm run build
 ```
 
-Akun demo (bisa juga lewat tombol sekali klik di halaman Login):
+Akun demo sudah tidak ada. Login sekarang memakai server dan database. Akun pelanggan dibuat lewat form Daftar,
+dan akun admin dibuat dengan `seed-admin.js`. Caranya ada di [README](../README.md#3-buat-tabel-isi-menu-dan-buat-akun-admin).
 
-| Peran | Email | Password |
-|-------|-------|----------|
-| Admin | `admin@madudonut.id` | `admin123` |
-| Pelanggan | `pelanggan@madudonut.id` | `demo123` |
-Login adalah **simulasi** (data di localStorage), bukan autentikasi sungguhan.
 Saat deploy, rewrite semua route ke `index.html`.
 
 ## Skenario demo
@@ -137,7 +136,7 @@ Promo → pilih voucher → Home, tambah donat → Detail Produk → Keranjang �
 
 ## Login & Akun
 
-- **Login Google** (`components/GoogleLoginButton.jsx`, paket `@react-oauth/google`). Kalau `VITE_GOOGLE_CLIENT_ID` diisi di `.env`, tombol memakai Google Identity Services asli dan nama, email, serta foto diambil dari token Google. Kalau kosong, tombol membuka pemilih akun demo yang diberi label jelas.
+- **Login Google** (`components/GoogleLoginButton.jsx`, paket `@react-oauth/google`). Kalau `VITE_GOOGLE_CLIENT_ID` diisi di `.env`, tombol memakai Google Identity Services asli dan nama, email, serta foto diambil dari token Google. (Sekarang login Google belum tersedia, tombolnya hanya menampilkan pesan.)
 - **Cara dapat Client ID Google:**
   1. Buka https://console.cloud.google.com, buat project.
   2. Menu *APIs & Services → OAuth consent screen*, pilih External, isi nama aplikasi dan email.
@@ -146,7 +145,7 @@ Promo → pilih voucher → Home, tambah donat → Detail Produk → Keranjang �
   5. Salin Client ID ke file `.env` (contoh di `.env.example`): `VITE_GOOGLE_CLIENT_ID=xxxx.apps.googleusercontent.com`, lalu jalankan ulang `npm run dev`.
 - **Menu akun** (`components/UserMenu.jsx`): belum masuk, ikon orang membuka `/login`. Sudah masuk, ikon berubah jadi foto/inisial dan membuka menu Profil, Pesanan, Alamat, Wishlist, Admin (khusus admin), Keluar.
 - **Profil** (`/profil`) punya tab lewat hash: `#pesanan` (riwayat, filter, progres status, pesan lagi), `#alamat` (tambah, ubah, hapus, alamat utama), `#akun` (data diri), `#voucher`. Alamat tersimpan bisa dipilih di Checkout.
-- **Login praktis:** tombol "Masuk sebagai Admin/Pelanggan", ikon mata untuk melihat password, centang "Ingat saya" (default aktif, sesi tetap ada walau browser ditutup), email terakhir terisi otomatis, pesan error yang membedakan email tidak terdaftar dan password salah.
+- **Login praktis:** ikon mata untuk melihat password, centang "Ingat saya" (default aktif, sesi tetap ada walau browser ditutup), email terakhir terisi otomatis.
 
 ## Revisi landing sesuai Figma (Menu, Promise, Testimonials, CTA)
 
