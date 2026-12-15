@@ -1,0 +1,509 @@
+import express from 'express'
+import cors from 'cors'
+import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
+import { auth } from './auth.js'
+import pool from './db.js'
+import { VOUCHERS, calculateDiscount } from './vouchers.js'
+import { cancelPayment, createPayment, getPaymentStatus, simulatePayment, verifyCallback } from './payment-gateway.js'
+
+const app = express()
+const PORT = process.env.PORT || 3001
+// Kalau ubah ongkir di sini, ubah juga SHIPPING_FEE di client/src/data/vouchers.js.
+const SHIPPING_FEE = 10000
+
+// Browser memblokir request antar port yang berbeda (5173 ke 3001) kalau server tidak mengizinkan.
+// credentials: true mengizinkan browser ikut mengirim cookie login.
+app.use(cors({ origin: 'http://localhost:5173', credentials: true }))
+
+// Semua alamat /api/auth/... (daftar, login, logout, baca session) diurus Better Auth.
+// Harus di atas express.json(), karena Better Auth perlu membaca body request sendiri.
+app.all('/api/auth/*splat', toNodeHandler(auth))
+
+// Mengubah body JSON dari request menjadi object JavaScript di req.body.
+app.use(express.json())
+
+// Membuat nomor pesanan, contoh: MD-123456AB12.
+// Ada bagian acak supaya nomor pesanan orang lain tidak mudah ditebak.
+function createOrderCode() {
+  const timePart = Date.now().toString().slice(-6)
+  const randomPart = Math.random().toString(36).slice(2, 6).toUpperCase()
+  return 'MD-' + timePart + randomPart
+}
+
+// Menyamakan status satu pesanan dengan payment gateway, lalu mengembalikan status terbarunya.
+// Dipakai oleh check-payment, callback, cancel, dan halaman bayar, supaya aturan "lunas" hanya ada di satu tempat.
+async function updatePaymentStatus(order) {
+  // Tidak perlu bertanya ke gateway kalau pembayarannya belum pernah dibuat (termasuk COD),
+  // atau kalau statusnya sudah tidak bisa berubah lagi.
+  if (!order.payment_id || order.status !== 'pending') {
+    return order.status
+  }
+
+  // Nomor pesanan dan jumlahnya harus cocok, supaya pembayaran pesanan lain tidak bisa melunasi pesanan ini.
+  const payment = await getPaymentStatus(order.payment_id)
+  if (payment.orderCode !== order.order_code || payment.amount !== order.total) {
+    throw new Error('Data pembayaran tidak cocok dengan pesanan ' + order.order_code)
+  }
+
+  // Cara bayar dan waktu bayar hanya diisi kalau benar-benar lunas.
+  let paymentType = null
+  let paidAt = null
+  if (payment.status === 'paid') {
+    paymentType = order.payment_method
+    paidAt = new Date()
+  }
+
+  // Syarat status = 'pending' menjaga status yang sudah selesai tidak tertimpa
+  // kalau ada dua request yang berjalan bersamaan.
+  await pool.query(
+    `UPDATE orders SET status = $1, payment_type = $2, paid_at = $3
+     WHERE id = $4 AND status = 'pending'`,
+    [payment.status, paymentType, paidAt, order.id]
+  )
+
+  // Dibaca lagi dari database, supaya hasilnya pasti status yang tersimpan.
+  const result = await pool.query('SELECT status FROM orders WHERE id = $1', [order.id])
+  return result.rows[0].status
+}
+
+// GET /api/menu: mengirim semua kategori dan donat untuk halaman toko.
+app.get('/api/menu', async (req, res) => {
+  try {
+    // Diurutkan berdasarkan id supaya 'All' selalu menjadi tombol filter pertama.
+    const categoryResult = await pool.query('SELECT name FROM categories ORDER BY id')
+
+    // JOIN dipakai karena menu_items hanya menyimpan category_id,
+    // sedangkan frontend butuh nama kategorinya.
+    const itemResult = await pool.query(
+      `SELECT menu_items.id, menu_items.name, menu_items.description, menu_items.price,
+              categories.name AS category, menu_items.image
+       FROM menu_items
+       JOIN categories ON categories.id = menu_items.category_id
+       ORDER BY menu_items.sort_order`
+    )
+
+    // Frontend butuh daftar teks ['All', ...], bukan daftar object [{ name: 'All' }, ...].
+    const categories = []
+    for (const row of categoryResult.rows) {
+      categories.push(row.name)
+    }
+
+    res.json({ categories: categories, items: itemResult.rows })
+  } catch (error) {
+    // Detail error hanya dicetak di terminal, supaya info database tidak terlihat pengunjung.
+    console.error('Gagal mengambil menu:', error)
+    res.status(500).json({ message: 'Gagal memuat menu.' })
+  }
+})
+
+// POST /api/orders: menyimpan pesanan dari halaman checkout. Wajib login.
+app.post('/api/orders', async (req, res) => {
+  // 1. Cek login. Better Auth membaca cookie dari request, lalu mencari session-nya di database.
+  //    Dicek di server karena pengecekan di frontend bisa dilewati, misalnya memakai curl.
+  let session
+  try {
+    session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+  } catch (error) {
+    console.error('Gagal membaca session:', error)
+    return res.status(500).json({ message: 'Pesanan gagal disimpan. Coba lagi.' })
+  }
+  // session bernilai null kalau cookie tidak ada, palsu, atau sudah kedaluwarsa.
+  if (!session) {
+    return res.status(401).json({ message: 'Kamu harus masuk dulu untuk memesan.' })
+  }
+  // Id user diambil dari session, BUKAN dari body, supaya orang tidak bisa memesan atas nama akun lain.
+  const userId = session.user.id
+
+  // 2. Ambil input. Harga tidak diambil dari sini karena angka dari browser bisa dipalsukan.
+  const body = req.body || {}
+  const customerName = String(body.customerName || '').trim()
+  const customerPhone = String(body.customerPhone || '').trim()
+  const customerAddress = String(body.customerAddress || '').trim()
+  const note = String(body.note || '').trim()
+  const deliveryMethod = body.deliveryMethod
+  const paymentMethod = body.paymentMethod
+  const voucherCode = body.voucherCode || null
+  const cartItems = body.items
+
+  // 3. Cek input. Frontend juga mengecek, tapi orang bisa mengirim request tanpa lewat website.
+  if (customerName.length < 2) {
+    return res.status(400).json({ message: 'Nama wajib diisi.' })
+  }
+  if (customerPhone === '') {
+    return res.status(400).json({ message: 'Nomor HP wajib diisi.' })
+  }
+  if (deliveryMethod !== 'antar' && deliveryMethod !== 'ambil') {
+    return res.status(400).json({ message: 'Metode pengiriman tidak valid.' })
+  }
+  if (deliveryMethod === 'antar' && customerAddress.length < 10) {
+    return res.status(400).json({ message: 'Alamat lengkap wajib diisi (min. 10 karakter).' })
+  }
+  if (paymentMethod !== 'cod' && paymentMethod !== 'transfer' && paymentMethod !== 'qris') {
+    return res.status(400).json({ message: 'Metode pembayaran tidak valid.' })
+  }
+  if (!Array.isArray(cartItems) || cartItems.length === 0) {
+    return res.status(400).json({ message: 'Keranjang masih kosong.' })
+  }
+  for (const cartItem of cartItems) {
+    if (!cartItem || !Number.isInteger(cartItem.id) || !Number.isInteger(cartItem.quantity)) {
+      return res.status(400).json({ message: 'Isi keranjang tidak valid.' })
+    }
+    if (cartItem.quantity < 1 || cartItem.quantity > 99) {
+      return res.status(400).json({ message: 'Jumlah tiap donat harus 1 sampai 99.' })
+    }
+  }
+
+  // Satu koneksi khusus, karena BEGIN sampai COMMIT harus berjalan di koneksi yang sama.
+  let client
+  try {
+    client = await pool.connect()
+
+    // 4. Ambil nama dan harga asli tiap donat dari database, sambil menghitung subtotal.
+    const orderItems = []
+    let subtotal = 0
+    for (const cartItem of cartItems) {
+      // $1 diisi oleh library pg secara aman, supaya input tidak bisa menjadi perintah SQL (SQL injection).
+      const menuResult = await client.query('SELECT id, name, price FROM menu_items WHERE id = $1', [cartItem.id])
+      const menuItem = menuResult.rows[0]
+      if (!menuItem) {
+        return res.status(400).json({ message: 'Produk tidak tersedia. Hapus donat yang sudah tidak dijual dari keranjang, lalu coba lagi.' })
+      }
+      orderItems.push({ id: menuItem.id, name: menuItem.name, price: menuItem.price, quantity: cartItem.quantity })
+      subtotal = subtotal + menuItem.price * cartItem.quantity
+    }
+
+    // 5. Hitung ongkir, diskon, dan total.
+    let shippingFee = 0
+    if (deliveryMethod === 'antar') {
+      shippingFee = SHIPPING_FEE
+    }
+
+    let discount = 0
+    if (voucherCode) {
+      const voucher = VOUCHERS.find((item) => item.code === voucherCode)
+      if (!voucher || subtotal < voucher.minSpend) {
+        return res.status(400).json({ message: 'Voucher tidak bisa dipakai untuk pesanan ini.' })
+      }
+      discount = calculateDiscount(voucher, subtotal, shippingFee)
+    }
+    const total = subtotal + shippingFee - discount
+
+    // 6. Simpan ke dua tabel. BEGIN membuka transaksi: kalau salah satu INSERT gagal,
+    //    semuanya dibatalkan, jadi tidak ada pesanan yang tersimpan tanpa isi.
+    await client.query('BEGIN')
+
+    // status dan created_at tidak diisi di sini, supaya memakai nilai default
+    // dari schema.sql ('pending' dan waktu sekarang). RETURNING mengembalikan baris yang baru dibuat.
+    const orderResult = await client.query(
+      `INSERT INTO orders
+         (order_code, user_id, customer_name, customer_phone, customer_address, note,
+          delivery_method, payment_method, subtotal, shipping_fee, discount, voucher_code, total)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       RETURNING *`,
+      [
+        createOrderCode(), userId, customerName, customerPhone, customerAddress, note,
+        deliveryMethod, paymentMethod, subtotal, shippingFee, discount, voucherCode, total,
+      ]
+    )
+    const order = orderResult.rows[0]
+
+    // Satu INSERT per jenis donat. order.id menghubungkan isi pesanan dengan pesanannya.
+    for (const orderItem of orderItems) {
+      await client.query(
+        `INSERT INTO order_items (order_id, menu_item_id, item_name, price, quantity)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [order.id, orderItem.id, orderItem.name, orderItem.price, orderItem.quantity]
+      )
+    }
+
+    // COMMIT menyimpan semua perubahan secara permanen.
+    await client.query('COMMIT')
+
+    // 7. Kirim pesanan yang tersimpan. Status 201 artinya "data baru berhasil dibuat".
+    res.status(201).json({ order: order, items: orderItems })
+  } catch (error) {
+    if (client) {
+      // Membatalkan INSERT yang sempat jalan. Kalau koneksinya putus, ROLLBACK ikut gagal,
+      // jadi error-nya cukup dicetak supaya server tidak mati.
+      await client.query('ROLLBACK').catch((rollbackError) => console.error('Gagal ROLLBACK:', rollbackError))
+    }
+    console.error('Gagal menyimpan pesanan:', error)
+    res.status(500).json({ message: 'Pesanan gagal disimpan. Coba lagi.' })
+  } finally {
+    // Koneksi wajib dikembalikan ke pool. Kalau tidak, lama-lama habis dan server macet.
+    if (client) {
+      client.release()
+    }
+  }
+})
+
+// GET /api/orders/:orderCode: mengambil satu pesanan beserta isinya. Hanya untuk pemilik pesanan,
+// karena isinya ada nama, nomor HP, dan alamat pembeli.
+app.get('/api/orders/:orderCode', async (req, res) => {
+  const orderCode = req.params.orderCode
+
+  try {
+    // Cek login dulu, sama seperti di POST /api/orders.
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu untuk melihat pesanan.' })
+    }
+
+    // user_id ikut dicek, jadi pesanan milik orang lain dianggap tidak ada (404).
+    // Kalau dijawab 403, orang jadi tahu bahwa nomor pesanan itu memang ada.
+    const orderResult = await pool.query(
+      'SELECT * FROM orders WHERE order_code = $1 AND user_id = $2',
+      [orderCode, session.user.id]
+    )
+    const order = orderResult.rows[0]
+    if (!order) {
+      return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
+    }
+
+    // Nama kolom disamakan dengan respons POST /api/orders lewat AS.
+    const itemResult = await pool.query(
+      'SELECT menu_item_id AS id, item_name AS name, price, quantity FROM order_items WHERE order_id = $1 ORDER BY order_items.id',
+      [order.id]
+    )
+
+    res.json({ order: order, items: itemResult.rows })
+  } catch (error) {
+    console.error('Gagal mengambil pesanan:', error)
+    res.status(500).json({ message: 'Gagal memuat pesanan.' })
+  }
+})
+
+// POST /api/orders/:orderCode/pay: membuat halaman pembayaran, lalu mengirim alamatnya. Hanya untuk pemilik pesanan.
+app.post('/api/orders/:orderCode/pay', async (req, res) => {
+  const orderCode = req.params.orderCode
+
+  try {
+    // 1. Cek login.
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu untuk membayar.' })
+    }
+
+    // 2. Ambil pesanan. user_id ikut dicek, jadi pesanan milik orang lain dianggap tidak ada (404).
+    const orderResult = await pool.query(
+      'SELECT * FROM orders WHERE order_code = $1 AND user_id = $2',
+      [orderCode, session.user.id]
+    )
+    const order = orderResult.rows[0]
+    if (!order) {
+      return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
+    }
+
+    // 3. Cek apakah pesanan ini memang bisa dibayar online.
+    if (order.payment_method === 'cod') {
+      return res.status(400).json({ message: 'Pesanan COD dibayar di tempat.' })
+    }
+    if (order.status !== 'pending') {
+      return res.status(400).json({ message: 'Pesanan ini tidak bisa dibayar lagi.' })
+    }
+
+    // 4. Halaman pembayaran yang sudah ada dipakai lagi, supaya satu pesanan tidak bisa dibayar dua kali.
+    if (order.payment_url) {
+      return res.json({ paymentUrl: order.payment_url })
+    }
+
+    // 5. Buat halaman pembayaran. Jumlahnya dari database, bukan dari browser, karena bisa dipalsukan.
+    const payment = await createPayment(order)
+
+    // 6. Simpan. COALESCE memakai isi lama kalau sudah ada. Jadi kalau tombol diklik dua kali
+    //    bersamaan, kedua request tetap mendapat halaman pembayaran yang sama.
+    const updateResult = await pool.query(
+      `UPDATE orders
+       SET payment_id = COALESCE(payment_id, $1), payment_url = COALESCE(payment_url, $2)
+       WHERE id = $3 AND status = 'pending'
+       RETURNING payment_url`,
+      [payment.paymentId, payment.paymentUrl, order.id]
+    )
+    // Tidak ada baris yang berubah kalau pesanan dibatalkan tepat saat tombol bayar diklik.
+    if (updateResult.rowCount === 0) {
+      return res.status(400).json({ message: 'Pesanan ini tidak bisa dibayar lagi.' })
+    }
+
+    res.json({ paymentUrl: updateResult.rows[0].payment_url })
+  } catch (error) {
+    // Pesanannya tetap aman dengan status 'pending', jadi pembeli bisa mencoba lagi.
+    console.error('Gagal membuat pembayaran:', error)
+    res.status(500).json({ message: 'Pembayaran belum bisa dibuka. Coba lagi.' })
+  }
+})
+
+// POST /api/orders/:orderCode/check-payment: menyamakan status pesanan dengan payment gateway.
+// Hanya untuk pemilik pesanan. Server bertanya sendiri ke gateway dan tidak percaya kata browser,
+// karena siapa pun bisa membuka alamat halaman sukses tanpa membayar.
+app.post('/api/orders/:orderCode/check-payment', async (req, res) => {
+  const orderCode = req.params.orderCode
+
+  try {
+    // 1. Cek login.
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu untuk melihat pesanan.' })
+    }
+
+    // 2. Ambil pesanan milik user ini.
+    const orderResult = await pool.query(
+      'SELECT * FROM orders WHERE order_code = $1 AND user_id = $2',
+      [orderCode, session.user.id]
+    )
+    const order = orderResult.rows[0]
+    if (!order) {
+      return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
+    }
+
+    // 3. Tanya gateway dan simpan status barunya.
+    const status = await updatePaymentStatus(order)
+    res.json({ status: status })
+  } catch (error) {
+    // Status di database tidak diubah kalau gateway tidak bisa dihubungi.
+    console.error('Gagal mengecek pembayaran:', error)
+    res.status(500).json({ message: 'Status pembayaran belum bisa dicek. Coba lagi.' })
+  }
+})
+
+// POST /api/orders/:orderCode/cancel: pembeli membatalkan pesanannya sendiri. Hanya untuk pesanan yang belum dibayar.
+app.post('/api/orders/:orderCode/cancel', async (req, res) => {
+  const orderCode = req.params.orderCode
+
+  try {
+    // 1. Cek login.
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu untuk membatalkan pesanan.' })
+    }
+
+    // 2. Ambil pesanan milik user ini.
+    const orderResult = await pool.query(
+      'SELECT * FROM orders WHERE order_code = $1 AND user_id = $2',
+      [orderCode, session.user.id]
+    )
+    const order = orderResult.rows[0]
+    if (!order) {
+      return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
+    }
+
+    // 3. Tanya gateway dulu, karena pembeli mungkin sudah membayar tapi kabarnya belum sampai ke sini.
+    const status = await updatePaymentStatus(order)
+    if (status !== 'pending') {
+      return res.status(400).json({ message: 'Pesanan ini tidak bisa dibatalkan lagi.' })
+    }
+
+    // 4. Batalkan di gateway lebih dulu, supaya link bayar yang lama mati sebelum pesanannya dibatalkan.
+    //    Hasilnya false kalau pembeli membayar tepat di saat yang sama.
+    if (order.payment_id) {
+      const isCancelled = await cancelPayment(order.payment_id)
+      if (!isCancelled) {
+        return res.status(400).json({ message: 'Pesanan ini tidak bisa dibatalkan lagi.' })
+      }
+    }
+
+    // 5. Simpan pembatalan. Pesanannya tidak dihapus, supaya riwayatnya tetap ada.
+    await pool.query("UPDATE orders SET status = 'cancelled' WHERE id = $1 AND status = 'pending'", [order.id])
+    res.json({ status: 'cancelled' })
+  } catch (error) {
+    console.error('Gagal membatalkan pesanan:', error)
+    res.status(500).json({ message: 'Pesanan gagal dibatalkan. Coba lagi.' })
+  }
+})
+
+// POST /api/payments/callback: dipanggil oleh payment gateway setelah pembeli membayar, bukan oleh browser.
+// Tidak ada cek login karena gateway tidak punya akun. Sebagai gantinya, gateway mengirim token rahasia.
+app.post('/api/payments/callback', async (req, res) => {
+  // null artinya tokennya salah, jadi callback ini bukan dari gateway.
+  const paymentId = verifyCallback(req)
+  if (paymentId === null) {
+    return res.status(401).json({ message: 'Token callback salah.' })
+  }
+
+  try {
+    const orderResult = await pool.query('SELECT * FROM orders WHERE payment_id = $1', [paymentId])
+    const order = orderResult.rows[0]
+    if (!order) {
+      return res.status(404).json({ message: 'Pembayaran tidak ditemukan.' })
+    }
+
+    // Status tidak diambil dari isi callback, tapi ditanyakan lagi ke gateway.
+    await updatePaymentStatus(order)
+    res.json({ message: 'Callback diterima.' })
+  } catch (error) {
+    console.error('Gagal memproses callback:', error)
+    res.status(500).json({ message: 'Callback gagal diproses.' })
+  }
+})
+
+// ---- KHUSUS SIMULASI ----
+// Dua route di bawah hanya melayani halaman /bayar. Hapus keduanya kalau nanti memakai gateway asli.
+
+// GET /api/payments/:paymentId: data untuk halaman bayar. Hanya untuk pemilik pesanan.
+app.get('/api/payments/:paymentId', async (req, res) => {
+  try {
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu untuk membayar.' })
+    }
+
+    const orderResult = await pool.query(
+      'SELECT * FROM orders WHERE payment_id = $1 AND user_id = $2',
+      [req.params.paymentId, session.user.id]
+    )
+    const order = orderResult.rows[0]
+    if (!order) {
+      return res.status(404).json({ message: 'Pembayaran tidak ditemukan.' })
+    }
+
+    // Status dicek dulu, supaya pembayaran yang lewat 24 jam langsung terlihat kedaluwarsa.
+    const status = await updatePaymentStatus(order)
+    res.json({
+      orderCode: order.order_code,
+      total: order.total,
+      paymentMethod: order.payment_method,
+      status: status,
+    })
+  } catch (error) {
+    console.error('Gagal memuat pembayaran:', error)
+    res.status(500).json({ message: 'Gagal memuat pembayaran.' })
+  }
+})
+
+// POST /api/payments/:paymentId/simulate: tombol "Bayar" dan "Gagal" di halaman bayar. Hanya untuk pemilik pesanan.
+app.post('/api/payments/:paymentId/simulate', async (req, res) => {
+  const body = req.body || {}
+  const result = body.result
+  if (result !== 'paid' && result !== 'failed') {
+    return res.status(400).json({ message: 'Pilihan pembayaran tidak valid.' })
+  }
+
+  try {
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu untuk membayar.' })
+    }
+
+    const orderResult = await pool.query(
+      'SELECT * FROM orders WHERE payment_id = $1 AND user_id = $2',
+      [req.params.paymentId, session.user.id]
+    )
+    const order = orderResult.rows[0]
+    if (!order) {
+      return res.status(404).json({ message: 'Pembayaran tidak ditemukan.' })
+    }
+
+    // Tabel orders tidak diubah di sini. Perubahannya lewat callback, sama seperti gateway asli.
+    const isAccepted = await simulatePayment(order.payment_id, result)
+    if (!isAccepted) {
+      return res.status(400).json({ message: 'Pembayaran ini sudah tidak berlaku.' })
+    }
+    res.json({ message: 'Pembayaran diproses.' })
+  } catch (error) {
+    console.error('Gagal memproses pembayaran:', error)
+    res.status(500).json({ message: 'Pembayaran gagal diproses. Coba lagi.' })
+  }
+})
+
+app.listen(PORT, () => {
+  console.log('Server jalan di http://localhost:' + PORT)
+})

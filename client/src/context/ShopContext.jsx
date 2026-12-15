@@ -1,0 +1,480 @@
+import { createAuthClient } from 'better-auth/client'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { API_URL, STORAGE_KEYS } from '../data/store'
+import useLocalStorage from '../hooks/useLocalStorage'
+
+// Semua data yang dipakai bersama oleh banyak halaman ada di sini:
+// produk, keranjang, wishlist, akun, pesanan, dan voucher yang sedang dipakai.
+//
+// Yang dari database (lewat server): daftar menu, login, pesanan baru, pembayaran, dan pembatalan oleh pembeli.
+// Yang masih simulasi di localStorage: alamat, edit data diri, edit produk admin, dan ubah status oleh admin.
+//
+// useLocalStorage dipakai seperti useState, tapi isinya tidak hilang saat halaman di-refresh.
+const ShopContext = createContext(null)
+
+// Penghubung ke Better Auth di server. Isinya fungsi siap pakai: signUp, signIn, signOut, getSession.
+// Cookie login dikirim dan disimpan otomatis, jadi kita tidak perlu mengurusnya sendiri.
+const authClient = createAuthClient({ baseURL: API_URL })
+
+export function ShopProvider({ children }) {
+  // --- PRODUK ---
+  // Daftar donat dari database. Awalnya kosong karena data baru datang setelah fetch selesai.
+  const [baseMenu, setBaseMenu] = useState([])
+  // Nama kategori dari database, dipakai untuk tombol filter menu.
+  const [categories, setCategories] = useState([])
+  // true selama menu masih diambil, supaya halaman bisa menampilkan "Memuat menu...".
+  const [loading, setLoading] = useState(true)
+  // Pesan error kalau menu gagal diambil. null artinya tidak ada error.
+  const [error, setError] = useState(null)
+  // Daftar produk versi admin (simulasi). null artinya admin belum mengedit apa pun.
+  const [customProducts, setCustomProducts] = useLocalStorage(STORAGE_KEYS.products, null)
+
+  // TUGAS: FETCH DATA DENGAN useEffect.
+  // Mengambil menu dari server Express, yang membacanya dari PostgreSQL.
+  // Kapan jalan: satu kali, setelah tampilan pertama muncul.
+  // Arti dependency array []: tidak ada nilai yang dipantau, jadi effect tidak diulang saat
+  // state berubah. Tanpa [], setiap setBaseMenu memicu render, lalu fetch lagi, tanpa henti.
+  // (Di mode dev request terlihat dua kali karena StrictMode sengaja mengulang effect.)
+  useEffect(() => {
+    // Fungsi async dibuat di dalam, karena fungsi yang diberikan ke useEffect tidak boleh async.
+    const loadMenu = async () => {
+      try {
+        const response = await fetch(`${API_URL}/api/menu`)
+        // fetch tidak menganggap status 500 sebagai error, jadi harus dicek sendiri.
+        if (!response.ok) {
+          throw new Error('Server menjawab dengan status ' + response.status)
+        }
+        const data = await response.json()
+        setBaseMenu(data.items)
+        setCategories(data.categories)
+      } catch (fetchError) {
+        console.error('Gagal memuat menu:', fetchError)
+        setError('Gagal memuat menu.')
+      } finally {
+        // Dijalankan saat berhasil maupun gagal, supaya tulisan "Memuat menu..." selalu hilang.
+        setLoading(false)
+      }
+    }
+
+    loadMenu()
+  }, [])
+
+  // Kalau admin pernah mengedit produk di browser ini, versi admin yang tampil, bukan dari database.
+  const products = customProducts ?? baseMenu
+  // Mencari satu produk. Number() dipakai karena id dari URL berupa teks.
+  // [products]: fungsi ini dibuat ulang hanya saat daftar produk berubah.
+  const getProduct = useCallback((id) => products.find((p) => p.id === Number(id)), [products])
+
+  // Admin menyimpan produk (simulasi, hanya di browser ini). Ada id = edit, tanpa id = produk baru.
+  // Produk baru tidak ada di database, jadi server akan menolaknya saat checkout.
+  const saveProduct = (product) => {
+    const list = products
+    if (product.id) {
+      setCustomProducts(list.map((p) => (p.id === product.id ? product : p)))
+    } else {
+      const nextId = list.reduce((max, p) => Math.max(max, p.id), 0) + 1
+      setCustomProducts([...list, { ...product, id: nextId }])
+    }
+  }
+  // Admin menghapus produk (simulasi, database tidak berubah).
+  const deleteProduct = (id) => setCustomProducts(products.filter((p) => p.id !== id))
+  // Membuang semua editan admin, sehingga menu dari database tampil lagi.
+  const resetProducts = () => setCustomProducts(null)
+
+  // --- TOAST (notifikasi kecil) ---
+  // Notifikasi yang sedang tampil. null artinya tidak ada.
+  const [toast, setToast] = useState(null)
+  // Menampilkan notifikasi. id dari waktu membuat pesan yang sama tetap dianggap baru.
+  // []: fungsi cukup dibuat sekali karena tidak bergantung pada state lain.
+  const showToast = useCallback((message) => setToast({ message, id: Date.now() }), [])
+  // Menghilangkan notifikasi secara otomatis setelah 2,6 detik.
+  // Kapan jalan: setelah tampilan pertama, lalu setiap kali toast berubah.
+  // Arti dependency array [toast]: effect hanya diulang kalau isi toast berganti.
+  // return membersihkan timer lama, supaya notifikasi baru tidak ikut hilang terlalu cepat.
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), 2600)
+    return () => clearTimeout(timer)
+  }, [toast])
+
+  // --- KERANJANG ---
+  // Isi keranjang. Satu item: { id, name, price, image, qty }.
+  const [cart, setCart] = useLocalStorage(STORAGE_KEYS.cart, [])
+  // true kalau panel keranjang kecil di header sedang terbuka.
+  const [isCartOpen, setIsCartOpen] = useState(false)
+
+  // Menambah donat ke keranjang. Kalau donatnya sudah ada, cukup jumlahnya yang ditambah (maksimal 99).
+  const addToCart = (item, qty = 1) => {
+    setCart((current) => {
+      const available = current.find((c) => c.id === item.id)
+      if (available) {
+        return current.map((c) => (c.id === item.id ? { ...c, qty: Math.min(99, c.qty + qty) } : c))
+      }
+      const { id, name, price, image } = item
+      return [...current, { id, name, price, image, qty }]
+    })
+    showToast(`${item.name} masuk keranjang`)
+  }
+  // Menghapus satu jenis donat dari keranjang.
+  const removeFromCart = (id) => setCart((current) => current.filter((c) => c.id !== id))
+  // Mengganti jumlah satu jenis donat.
+  const changeQty = (id, qty) => setCart((current) => current.map((c) => (c.id === id ? { ...c, qty } : c)))
+  // Mengosongkan keranjang, dipakai juga setelah checkout berhasil.
+  const clearCart = () => setCart([])
+  // Jumlah semua donat, untuk angka di ikon keranjang. Dihitung dari cart, jadi tidak perlu state sendiri.
+  const totalQty = cart.reduce((total, item) => total + item.qty, 0)
+
+  // --- VOUCHER YANG DIPILIH ---
+  // Kode voucher yang sedang dipakai. '' artinya tidak memakai voucher.
+  const [voucherCode, setVoucherCode] = useLocalStorage(STORAGE_KEYS.voucher, '')
+
+  // --- WISHLIST ---
+  // Daftar id donat yang diberi tanda hati, contoh: [1, 14].
+  const [wishlist, setWishlist] = useLocalStorage(STORAGE_KEYS.wishlist, [])
+  // Mengecek apakah satu donat ada di wishlist.
+  const isWishlisted = (id) => wishlist.includes(id)
+  // Tombol hati: hapus kalau sudah ada, tambahkan kalau belum ada.
+  const toggleWishlist = (item) => {
+    if (wishlist.includes(item.id)) {
+      setWishlist(wishlist.filter((id) => id !== item.id))
+      showToast(`${item.name} dihapus dari wishlist`)
+    } else {
+      setWishlist([...wishlist, item.id])
+      showToast(`${item.name} masuk wishlist`)
+    }
+  }
+
+  // --- AKUN (LOGIN ASLI LEWAT BETTER AUTH) ---
+  // Data akun dari server: id, name, email, phone, role. null artinya belum login.
+  // Password tidak pernah disimpan di sini. Bukti login berupa cookie yang dijaga browser.
+  const [account, setAccount] = useState(null)
+  // true selama kita belum tahu apakah pengunjung sudah login. Dipakai App.jsx supaya
+  // halaman profil tidak langsung melempar ke login saat di-refresh.
+  const [isSessionLoading, setIsSessionLoading] = useState(true)
+  // Alamat dan perubahan data diri, masih simulasi di browser ini.
+  // Dipisah per email, contoh: { 'budi@example.com': { phone: '0812...', addresses: [] } }.
+  const [profiles, setProfiles] = useLocalStorage(STORAGE_KEYS.profiles, {})
+  // Email terakhir yang dipakai masuk, untuk mengisi form login otomatis.
+  const [lastEmail, setLastEmail] = useLocalStorage(STORAGE_KEYS.lastEmail, '')
+
+  // Akun yang dipakai semua halaman: data dari server ditambah data profil di browser ini.
+  let user = null
+  if (account) {
+    // role ditulis paling akhir supaya selalu memakai role dari server.
+    user = { ...account, ...profiles[account.email], role: account.role }
+  }
+
+  // Menanyakan ke server: "cookie ini milik siapa?", supaya tetap login setelah refresh.
+  // Kapan jalan: satu kali, setelah tampilan pertama muncul.
+  // Arti dependency array []: tidak ada nilai yang dipantau, jadi tidak diulang saat state berubah.
+  useEffect(() => {
+    const loadSession = async () => {
+      // Data login simulasi versi lama berisi password asli, jadi dihapus dari browser.
+      localStorage.removeItem('madu_donat_users')
+      localStorage.removeItem('madu_donat_session')
+      localStorage.removeItem('madu_donat_remember')
+
+      try {
+        // data bernilai null kalau belum login.
+        const { data } = await authClient.getSession()
+        if (data) {
+          setAccount(data.user)
+        }
+      } catch (sessionError) {
+        // Masuk ke sini kalau server mati. Pengunjung dianggap belum login.
+        console.error('Gagal membaca session:', sessionError)
+      } finally {
+        setIsSessionLoading(false)
+      }
+    }
+
+    loadSession()
+  }, [])
+
+  // Mendaftarkan akun baru. Better Auth langsung membuat session, jadi tidak perlu login lagi.
+  // Hasilnya { ok: true } kalau berhasil, atau { ok: false, message } kalau gagal.
+  const register = async ({ name, email, phone, password }) => {
+    try {
+      const { data, error: authError } = await authClient.signUp.email({
+        name: name.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
+        password: password,
+      })
+      if (authError) {
+        // Pesan dari Better Auth berbahasa Inggris, jadi kita tulis sendiri berdasarkan kodenya.
+        if (authError.code === 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL') {
+          return { ok: false, message: 'Email sudah terdaftar. Silakan masuk.' }
+        }
+        return { ok: false, message: 'Pendaftaran gagal. Coba lagi.' }
+      }
+      setAccount(data.user)
+      setLastEmail(data.user.email)
+      return { ok: true }
+    } catch (networkError) {
+      console.error('Gagal mendaftar:', networkError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
+
+  // Masuk dengan email dan password. Password dicek di server, bukan di browser.
+  // remember false: cookie hilang saat browser ditutup.
+  const login = async (email, password, remember = true) => {
+    try {
+      const { data, error: authError } = await authClient.signIn.email({
+        email: email.trim(),
+        password: password,
+        rememberMe: remember,
+      })
+      if (authError) {
+        // Pesannya sama untuk email maupun password yang salah,
+        // supaya orang tidak bisa mencari tahu email mana yang terdaftar.
+        if (authError.status === 401) {
+          return { ok: false, message: 'Email atau password salah.' }
+        }
+        return { ok: false, message: 'Gagal masuk. Coba lagi.' }
+      }
+      setAccount(data.user)
+      setLastEmail(data.user.email)
+      return { ok: true, role: data.user.role }
+    } catch (networkError) {
+      console.error('Gagal masuk:', networkError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
+
+  // Keluar dari akun. Session di database ikut dihapus, jadi cookie lama tidak bisa dipakai lagi.
+  const logout = async () => {
+    try {
+      const { error: authError } = await authClient.signOut()
+      if (authError) {
+        showToast('Gagal keluar. Coba lagi.')
+        return
+      }
+      setAccount(null)
+    } catch (networkError) {
+      // Akun tidak dihapus dari layar, karena di server pengguna sebenarnya masih login.
+      console.error('Gagal keluar:', networkError)
+      showToast('Gagal keluar. Coba lagi.')
+    }
+  }
+
+  // Mengubah data diri atau alamat (simulasi, hanya di browser ini, tabel user tidak berubah).
+  const updateProfile = (changes) => {
+    setProfiles({ ...profiles, [account.email]: { ...profiles[account.email], ...changes } })
+  }
+
+  // --- ALAMAT TERSIMPAN (milik user yang sedang masuk) ---
+  // Menambah atau mengedit alamat. Hanya satu alamat yang boleh menjadi alamat utama.
+  const saveAddress = (address) => {
+    const list = user.addresses ?? []
+    const saved = address.id ? address : { ...address, id: Date.now(), isDefault: address.isDefault || list.length === 0 }
+    let next = address.id ? list.map((a) => (a.id === saved.id ? saved : a)) : [...list, saved]
+    if (saved.isDefault) next = next.map((a) => ({ ...a, isDefault: a.id === saved.id }))
+    const main = next.find((a) => a.isDefault)
+    updateProfile({ addresses: next, address: main?.address ?? user.address })
+  }
+  // Menghapus alamat. Kalau alamat utama yang dihapus, alamat pertama yang tersisa menggantikannya.
+  const deleteAddress = (id) => {
+    let next = (user.addresses ?? []).filter((a) => a.id !== id)
+    if (next.length && !next.some((a) => a.isDefault)) next = next.map((a, i) => ({ ...a, isDefault: i === 0 }))
+    updateProfile({ addresses: next, address: next.find((a) => a.isDefault)?.address ?? '' })
+  }
+  // Menjadikan satu alamat sebagai alamat utama.
+  const setDefaultAddress = (id) => {
+    const next = (user.addresses ?? []).map((a) => ({ ...a, isDefault: a.id === id }))
+    updateProfile({ addresses: next, address: next.find((a) => a.isDefault)?.address ?? '' })
+  }
+
+  // --- PESANAN ---
+  // Salinan pesanan di browser ini, untuk halaman sukses, riwayat profil, dan admin.
+  // Pesanan aslinya tersimpan di PostgreSQL.
+  const [orders, setOrders] = useLocalStorage(STORAGE_KEYS.orders, [])
+
+  // Mengirim pesanan ke server supaya disimpan ke database.
+  // Hasilnya { ok: true, order } kalau berhasil, atau { ok: false, message } kalau gagal.
+  const placeOrder = async (orderData) => {
+    try {
+      // Harga tidak dikirim, karena server mengambil harga asli dari database.
+      const orderItems = []
+      for (const cartItem of orderData.items) {
+        orderItems.push({ id: cartItem.id, quantity: cartItem.qty })
+      }
+
+      const response = await fetch(`${API_URL}/api/orders`, {
+        method: 'POST',
+        // Tanpa ini browser tidak mengirim cookie login ke port lain, dan server menjawab 401.
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: orderData.customer.name,
+          customerPhone: orderData.customer.phone,
+          customerAddress: orderData.customer.address,
+          note: orderData.customer.note,
+          deliveryMethod: orderData.delivery,
+          paymentMethod: orderData.payment,
+          voucherCode: orderData.voucherCode,
+          items: orderItems,
+        }),
+      })
+      const data = await response.json()
+
+      // 401 artinya login sudah tidak berlaku, misalnya session habis. Akun dikosongkan, lalu
+      // CheckoutPage otomatis mengarahkan ke halaman login. Keranjang tidak disentuh.
+      if (response.status === 401) {
+        setAccount(null)
+        showToast('Sesi kamu habis. Silakan masuk lagi.')
+        return { ok: false, message: data.message }
+      }
+
+      // Pesanan ditolak server. Keranjang tidak dikosongkan supaya pelanggan bisa memperbaikinya.
+      if (!response.ok) {
+        return { ok: false, message: data.message }
+      }
+
+      // Server tidak mengirim gambar, jadi gambarnya diambil dari keranjang.
+      const savedItems = []
+      for (const savedItem of data.items) {
+        const cartItem = orderData.items.find((item) => item.id === savedItem.id)
+        savedItems.push({
+          id: savedItem.id,
+          name: savedItem.name,
+          price: savedItem.price,
+          image: cartItem.image,
+          qty: savedItem.quantity,
+        })
+      }
+
+      // Nama kolom database diubah ke nama yang sudah dipakai halaman-halaman lain.
+      const order = {
+        id: data.order.order_code,
+        items: savedItems,
+        customer: orderData.customer,
+        delivery: data.order.delivery_method,
+        payment: data.order.payment_method,
+        subtotal: data.order.subtotal,
+        shipping: data.order.shipping_fee,
+        discount: data.order.discount,
+        total: data.order.total,
+        voucherCode: data.order.voucher_code,
+        userEmail: user?.email ?? null,
+        // Di database statusnya 'pending', di layar ditulis dalam bahasa Indonesia.
+        status: 'Menunggu Konfirmasi',
+        // Status pembayaran asli dari database. Dipisah dari status di atas, yang diubah admin.
+        paymentStatus: data.order.status,
+        createdAt: data.order.created_at,
+      }
+      setOrders((current) => [order, ...current])
+      clearCart()
+      setVoucherCode('')
+      return { ok: true, order: order }
+    } catch (fetchError) {
+      // Masuk ke sini kalau server mati atau koneksi terputus.
+      console.error('Gagal mengirim pesanan:', fetchError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
+  // Menanyakan status pembayaran ke server, lalu memperbarui salinan pesanan di browser ini.
+  // [setOrders]: fungsi ini cukup dibuat sekali, supaya useEffect yang memakainya tidak berulang terus.
+  const checkPayment = useCallback(async (id) => {
+    try {
+      const response = await fetch(`${API_URL}/api/orders/${id}/check-payment`, {
+        method: 'POST',
+        // Cookie login harus ikut, karena server hanya menjawab pemilik pesanan.
+        credentials: 'include',
+      })
+      const data = await response.json()
+      // Kalau gagal, status lama tetap tampil. Jangan menebak pesanan sudah lunas.
+      if (!response.ok) {
+        console.error('Gagal mengecek pembayaran:', data.message)
+        return
+      }
+      const changes = { paymentStatus: data.status }
+      // Pesanan yang sudah batal di database juga harus tampil batal di halaman lain.
+      if (data.status === 'cancelled') {
+        changes.status = 'Dibatalkan'
+      }
+      setOrders((current) => current.map((o) => (o.id === id ? { ...o, ...changes } : o)))
+    } catch (fetchError) {
+      console.error('Gagal mengecek pembayaran:', fetchError)
+    }
+  }, [setOrders])
+  // Admin mengganti status pesanan (simulasi, status di database tetap 'pending').
+  const updateOrderStatus = (id, status) =>
+    setOrders((current) => current.map((o) => (o.id === id ? { ...o, status } : o)))
+  // Meminta alamat halaman pembayaran ke server.
+  // Hasilnya { ok: true, paymentUrl } kalau berhasil, atau { ok: false, message } kalau gagal.
+  const getPaymentUrl = async (id) => {
+    try {
+      const response = await fetch(`${API_URL}/api/orders/${id}/pay`, {
+        method: 'POST',
+        credentials: 'include',
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        // Status diperbarui, karena penyebabnya bisa jadi pesanan sudah dibayar di tab lain.
+        checkPayment(id)
+        return { ok: false, message: data.message }
+      }
+      return { ok: true, paymentUrl: data.paymentUrl }
+    } catch (fetchError) {
+      console.error('Gagal membuka pembayaran:', fetchError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
+  // Tombol "Bayar sekarang" di halaman sukses dan riwayat pesanan.
+  const payOrder = async (id) => {
+    const result = await getPaymentUrl(id)
+    if (!result.ok) {
+      showToast(result.message)
+      return
+    }
+    // Bukan navigate(), karena alamat pembayaran gateway asli ada di website lain.
+    window.location.href = result.paymentUrl
+  }
+  // Pelanggan membatalkan pesanan. Disimpan ke database, dan link bayarnya ikut dimatikan.
+  // Hasilnya { ok: true } kalau berhasil, atau { ok: false, message } kalau gagal.
+  const cancelOrder = async (id) => {
+    try {
+      const response = await fetch(`${API_URL}/api/orders/${id}/cancel`, {
+        method: 'POST',
+        credentials: 'include',
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        // Status diperbarui, karena penyebabnya bisa jadi pesanan sudah dibayar di tab lain.
+        checkPayment(id)
+        return { ok: false, message: data.message }
+      }
+      setOrders((current) => current.map((o) => (
+        o.id === id ? { ...o, status: 'Dibatalkan', paymentStatus: 'cancelled', cancelledAt: new Date().toISOString() } : o
+      )))
+      return { ok: true }
+    } catch (fetchError) {
+      console.error('Gagal membatalkan pesanan:', fetchError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
+  // Mencari satu pesanan berdasarkan nomornya.
+  const getOrder = (id) => orders.find((o) => o.id === id)
+
+  const value = {
+    products, categories, loading, error, getProduct, saveProduct, deleteProduct, resetProducts,
+    cart, isCartOpen, setIsCartOpen, addToCart, removeFromCart, changeQty, clearCart, totalQty,
+    voucherCode, setVoucherCode,
+    wishlist, isWishlisted, toggleWishlist,
+    user, isSessionLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
+    orders, placeOrder, checkPayment, getPaymentUrl, payOrder, updateOrderStatus, cancelOrder, getOrder,
+    toast, showToast,
+  }
+
+  return <ShopContext.Provider value={value}>{children}</ShopContext.Provider>
+}
+
+// Dipakai halaman dan komponen untuk mengambil data dari ShopContext.
+// eslint-disable-next-line react-refresh/only-export-components
+export function useShop() {
+  const context = useContext(ShopContext)
+  if (!context) throw new Error('useShop harus dipakai di dalam <ShopProvider>.')
+  return context
+}
