@@ -63,14 +63,15 @@ export default function OrderSuccessPage() {
   if (!order) return <NotFoundPage message="Pesanan dengan nomor ini tidak ditemukan." />
   const cancelled = order.status === 'Dibatalkan'
   const title = getTitle(order)
-  // Centang hijau bisa membuat pembeli mengira sudah membayar, jadi ikonnya disembunyikan kalau pembayaran tidak berhasil.
-  const isPaymentFailed = title === 'Pembayaran Gagal' || title === 'Pembayaran Kedaluwarsa'
+  // Centang hijau bisa membuat pembeli mengira sudah membayar, jadi ikon hanya tampil
+  // untuk pesanan yang berhasil (centang) dan yang dibatalkan (tempat sampah).
+  const showIcon = title === 'Pesanan Berhasil!' || cancelled
 
   return (
     <PageShell title={title} breadcrumb={[{ label: title.replace('!', '') }]}>
       <div className="mx-auto max-w-2xl">
         <div className="mb-8 flex flex-col items-center text-center">
-          {!isPaymentFailed && (
+          {showIcon && (
             <span className={`mb-5 grid size-20 place-items-center rounded-full text-white shadow-lg ${cancelled ? 'bg-accent-red' : 'bg-[#4E7A3A]'}`}>
               <Icon name={cancelled ? 'trash' : 'check'} className="size-10" />
             </span>
