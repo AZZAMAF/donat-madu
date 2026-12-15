@@ -9,4 +9,10 @@ if (!process.env.DATABASE_URL) {
 // Membuka koneksi baru di setiap request itu lambat, jadi koneksinya dipakai ulang.
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
 
+// Dipanggil kalau koneksi yang sedang menganggur terputus, misalnya PostgreSQL di-restart.
+// Tanpa ini, error-nya membuat seluruh server mati.
+pool.on('error', (error) => {
+  console.error('Koneksi database terputus:', error.message)
+})
+
 export default pool
