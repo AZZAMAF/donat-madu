@@ -36,6 +36,7 @@ Buka `server/.env`, lalu isi semuanya:
 | `BETTER_AUTH_URL` | `http://localhost:3001` |
 | `ADMIN_EMAIL` | Email akun admin |
 | `ADMIN_PASSWORD` | Password akun admin, minimal 8 karakter |
+| `PAYMENT_CALLBACK_TOKEN` | Teks acak untuk callback pembayaran. Buat dengan `openssl rand -hex 32` |
 
 File `.env` tidak ikut masuk git karena berisi password dan secret.
 
@@ -58,6 +59,12 @@ node seed-admin.js
 ```bash
 npx auth@1.7.30 migrate --config ./auth.js
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -c 'ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES "user" (id)'
+```
+
+**Database lama yang dibuat sebelum ada fitur pembayaran** cukup menjalankan `add-payment.sql` sekali. Pesanan lama tidak berubah.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-payment.sql
 ```
 
 ### 4. Jalankan server dan client
@@ -145,9 +152,59 @@ SQL dalam satu transaction       BEGIN -> INSERT orders -> INSERT order_items ->
         v
 Tabel orders + order_items       PostgreSQL, status 'pending'
         |
-        v
-Halaman "Pesanan Berhasil"       client/src/pages/OrderSuccessPage.jsx
+        +-- COD ------------->   Halaman "Pesanan Berhasil"   client/src/pages/OrderSuccessPage.jsx
+        |
+        +-- transfer / QRIS ->   Halaman bayar, lihat "Alur pembayaran"
 ```
+
+## Alur pembayaran (simulasi)
+
+**Pembayaran di project ini adalah simulasi. Tidak ada uang sungguhan.** Awalnya direncanakan memakai mode sandbox Midtrans atau Xendit, tapi akunnya tidak bisa diverifikasi. Jadi dibuat payment gateway palsu dengan alur yang sama seperti gateway asli.
+
+```
+Checkout dengan transfer / QRIS  client/src/pages/CheckoutPage.jsx   submit()
+        |
+        v
+POST /api/orders/:orderCode/pay  server/server.js -> createPayment() di server/payment-gateway.js
+  jumlah diambil dari tabel orders -> simpan ke fake_payments -> kirim payment_url
+        |
+        v
+Halaman /bayar/:paymentId        client/src/pages/PaymentPage.jsx
+  "Bayar (simulasi berhasil)" / "Gagal (simulasi)" / "Batal"
+        |                        (Batal: pesanan tetap pending, bisa dibayar lagi lewat "Bayar sekarang")
+        v
+Gateway palsu                    simulatePayment() di server/payment-gateway.js
+  ubah status di fake_payments -> kirim callback dengan token rahasia
+        |
+        v
+POST /api/payments/callback      server/server.js
+  verifyCallback(): token salah ditolak (401)
+  getPaymentStatus(): status ditanyakan lagi, nomor pesanan dan jumlahnya harus cocok
+  -> baru tabel orders diubah
+        |
+        v
+Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
+                                 menampilkan status asli dari database
+```
+
+| Status di database | Tulisan di layar | Artinya |
+|---|---|---|
+| `pending` | Menunggu Pembayaran (COD: Menunggu Konfirmasi) | Belum dibayar |
+| `paid` | Lunas | Sudah dibayar |
+| `failed` | Gagal | Pembayaran gagal, tidak bisa diulang |
+| `expired` | Kedaluwarsa | Lewat 24 jam, tidak bisa dibayar lagi |
+| `cancelled` | Dibatalkan | Dibatalkan pembeli sebelum dibayar, link bayarnya ikut mati |
+
+- **Kenapa status dicek ulang setelah callback?** Isi callback bisa dipalsukan. Yang dipercaya hanya jawaban gateway saat server bertanya sendiri.
+- **Kenapa membuka halaman sukses tidak membuat pesanan lunas?** Siapa pun bisa mengetik alamatnya. Statusnya selalu dibaca dari server.
+- **Kenapa `fake_payments` terpisah dari `orders`?** Pada gateway asli, data pembayaran ada di server milik gateway.
+
+### Mengganti ke gateway asli
+
+1. Ganti isi fungsi di `server/payment-gateway.js` dengan request ke gateway (Midtrans, Xendit, atau Duitku), tanpa mengubah nama dan bentuk hasilnya: `createPayment`, `getPaymentStatus`, `cancelPayment`, dan `verifyCallback`. Key-nya disimpan di `server/.env`.
+2. Ubah nama status dari gateway ke status di tabel atas, di dalam `getPaymentStatus`.
+3. Daftarkan alamat `/api/payments/callback` di dashboard gateway. Alamatnya harus bisa dibuka dari internet, jadi saat di laptop butuh alat seperti ngrok.
+4. Hapus bagian khusus simulasi yang sudah tidak dipakai: fungsi `simulatePayment`, dua route di bawah tulisan "KHUSUS SIMULASI" di `server.js`, halaman `PaymentPage.jsx`, dan tabel `fake_payments`.
 
 ## Tabel
 
@@ -159,8 +216,9 @@ Halaman "Pesanan Berhasil"       client/src/pages/OrderSuccessPage.jsx
 | `verification` | Dibuat otomatis oleh Better Auth, tidak dipakai |
 | `categories` | Kategori menu |
 | `menu_items` | 18 donat yang dijual |
-| `orders` | Satu baris per checkout. `user_id` berisi id pembeli (NULL untuk pesanan sebelum ada login), `status` awalnya `pending` |
+| `orders` | Satu baris per checkout. `user_id` berisi id pembeli (NULL untuk pesanan sebelum ada login), `status` awalnya `pending`. Kolom `payment_id`, `payment_url`, `payment_type`, dan `paid_at` berisi data pembayaran (NULL untuk COD) |
 | `order_items` | Donat di dalam tiap pesanan |
+| `fake_payments` | Data milik payment gateway simulasi: jumlah, status, dan batas waktu 24 jam |
 
 ## Endpoint
 
@@ -169,6 +227,12 @@ Halaman "Pesanan Berhasil"       client/src/pages/OrderSuccessPage.jsx
 | GET | `/api/menu` | Semua kategori dan donat |
 | POST | `/api/orders` | Menyimpan pesanan. Wajib login (401 kalau belum) |
 | GET | `/api/orders/:orderCode` | Satu pesanan beserta isinya. Hanya pemiliknya: 401 kalau belum login, 404 kalau milik orang lain |
+| POST | `/api/orders/:orderCode/pay` | Membuat halaman pembayaran. Hanya pemiliknya, bukan untuk COD |
+| POST | `/api/orders/:orderCode/check-payment` | Mengecek status pembayaran ke gateway. Hanya pemiliknya |
+| POST | `/api/orders/:orderCode/cancel` | Membatalkan pesanan yang belum dibayar. Hanya pemiliknya |
+| POST | `/api/payments/callback` | Kabar dari gateway. Wajib membawa token rahasia |
+| GET | `/api/payments/:paymentId` | Khusus simulasi: data halaman bayar. Hanya pemilik pesanan |
+| POST | `/api/payments/:paymentId/simulate` | Khusus simulasi: tombol bayar dan gagal. Hanya pemilik pesanan |
 | POST | `/api/auth/sign-up/email` | Daftar |
 | POST | `/api/auth/sign-in/email` | Masuk |
 | POST | `/api/auth/sign-out` | Keluar |
@@ -193,7 +257,9 @@ Login sudah asli, tapi isi dashboard admin masih **simulasi** di `localStorage`,
 - Alamat tersimpan dan perubahan data diri hanya ada di browser itu. Tabel `user` tidak ikut berubah.
 - Riwayat pesanan di profil hanya menampilkan pesanan yang dibuat di browser yang sama.
 - Belum ada lupa password, verifikasi email, dan login Google. Tombol Google hanya menampilkan pesan.
-- Ubah status dan pembatalan pesanan hanya berubah di layar. Di database statusnya tetap `pending`.
+- Pembayaran hanya simulasi.
+- Pembatalan oleh pembeli tersimpan di database. Ubah status dan pembatalan oleh admin hanya berubah di layar, jadi pesanan yang dibatalkan admin masih bisa dibayar lewat link bayarnya.
+- Pesanan yang dibuat sebelum ada login tidak punya pemilik di database, jadi tidak bisa dibatalkan atau dibayar.
 - Admin hanya melihat pesanan yang dibuat di browser yang sama.
 - Aturan voucher ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya.
 
@@ -211,6 +277,7 @@ Login sudah asli, tapi isi dashboard admin masih **simulasi** di `localStorage`,
 | 8 | Login / Daftar | `/login` |
 | 9 | Profil & Riwayat Pesanan | `/profil` |
 | 10 | Admin Dashboard | `/admin` |
+| 11 | Pembayaran (simulasi) | `/bayar/:paymentId` |
 
 Bonus: halaman 404 untuk route yang tidak ada.
 
