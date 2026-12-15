@@ -46,9 +46,19 @@ CREATE TABLE orders (
   -- NULL kalau pelanggan tidak memakai voucher.
   voucher_code     TEXT,
   total            INTEGER NOT NULL CHECK (total >= 0),
-  -- Pesanan baru selalu 'pending'. Nanti bisa berubah setelah ada fitur payment.
-  status           TEXT NOT NULL DEFAULT 'pending',
-  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+  -- Status pembayaran: pending (belum dibayar), paid (lunas), expired (waktu habis), failed (gagal).
+  -- Pesanan baru selalu 'pending'. Pesanan COD tetap 'pending' karena dibayar langsung ke kurir atau toko.
+  status           TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'expired', 'failed')),
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- Empat kolom ini NULL sampai pembeli membuka pembayaran online. Untuk COD selalu NULL.
+  -- Nomor pembayaran dari payment gateway, dipakai untuk menanyakan statusnya.
+  payment_id       TEXT,
+  -- Alamat halaman pembayaran yang dibuka pembeli.
+  payment_url      TEXT,
+  -- Cara bayar yang akhirnya dipakai, contoh: BCA atau QRIS.
+  payment_type     TEXT,
+  -- Waktu pembayaran berhasil.
+  paid_at          TIMESTAMPTZ
 );
 
 -- Isi pesanan: satu baris = satu jenis donat di dalam satu pesanan.
