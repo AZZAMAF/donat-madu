@@ -32,6 +32,17 @@ function getMessage(order) {
   return `Pesananmu sudah kami terima dan sedang menunggu konfirmasi. Admin akan menghubungi lewat WhatsApp ${order.customer.phone}.`
 }
 
+// Judul halaman, mengikuti status pesanan.
+function getTitle(order) {
+  const status = getOrderStatusText(order)
+
+  if (status === 'Dibatalkan') return 'Pesanan Dibatalkan'
+  if (status === 'Menunggu Pembayaran') return 'Menunggu Pembayaran'
+  if (status === 'Gagal') return 'Pembayaran Gagal'
+  if (status === 'Kedaluwarsa') return 'Pembayaran Kedaluwarsa'
+  return 'Pesanan Berhasil!'
+}
+
 export default function OrderSuccessPage() {
   const { orderId } = useParams()
   const { getOrder, user, checkPayment, payOrder } = useShop()
@@ -51,14 +62,19 @@ export default function OrderSuccessPage() {
 
   if (!order) return <NotFoundPage message="Pesanan dengan nomor ini tidak ditemukan." />
   const cancelled = order.status === 'Dibatalkan'
+  const title = getTitle(order)
+  // Centang hijau bisa membuat pembeli mengira sudah membayar, jadi ikonnya disembunyikan kalau pembayaran tidak berhasil.
+  const isPaymentFailed = title === 'Pembayaran Gagal' || title === 'Pembayaran Kedaluwarsa'
 
   return (
-    <PageShell title={cancelled ? 'Pesanan Dibatalkan' : 'Pesanan Berhasil!'} breadcrumb={[{ label: cancelled ? 'Pesanan Dibatalkan' : 'Pesanan Berhasil' }]}>
+    <PageShell title={title} breadcrumb={[{ label: title.replace('!', '') }]}>
       <div className="mx-auto max-w-2xl">
         <div className="mb-8 flex flex-col items-center text-center">
-          <span className={`mb-5 grid size-20 place-items-center rounded-full text-white shadow-lg ${cancelled ? 'bg-accent-red' : 'bg-[#4E7A3A]'}`}>
-            <Icon name={cancelled ? 'trash' : 'check'} className="size-10" />
-          </span>
+          {!isPaymentFailed && (
+            <span className={`mb-5 grid size-20 place-items-center rounded-full text-white shadow-lg ${cancelled ? 'bg-accent-red' : 'bg-[#4E7A3A]'}`}>
+              <Icon name={cancelled ? 'trash' : 'check'} className="size-10" />
+            </span>
+          )}
           <h2 className="mb-2 font-headline text-3xl text-neutral-dark">
             {cancelled ? 'Pesanan sudah dibatalkan' : `Terima kasih, ${order.customer.name}!`}
           </h2>
