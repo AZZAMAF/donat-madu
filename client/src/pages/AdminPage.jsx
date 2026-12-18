@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Icon from '../components/Icon'
 import PasswordInput from '../components/PasswordInput'
@@ -7,7 +7,7 @@ import Toast from '../components/Toast'
 import { useShop } from '../context/ShopContext'
 import { BRAND } from '../data/content'
 import { categoryLabel, formatRupiah, formatTanggal } from '../utils/format'
-import { ORDER_STATUSES } from '../utils/order'
+import { ORDER_STATUSES, PAYMENT_STATUS_TEXT } from '../utils/order'
 
 const inputClass =
   'w-full rounded-[10px] border border-neutral-dark/20 bg-white px-3 py-2.5 text-sm text-neutral-dark outline-none transition focus:border-secondary'
@@ -19,14 +19,29 @@ const TABS = [
 ]
 
 // Dashboard admin punya route sendiri (/admin) dan tampilan terpisah dari toko.
-// Login dan role admin berasal dari server, tapi isi dashboard masih simulasi di localStorage.
-// Kalau nanti dashboard mengubah database, role wajib dicek lagi di server.
+// Produk dan pesanan dibaca dan diubah lewat server (/api/admin/...), yang mengecek role admin sendiri.
+// Pengecekan role di halaman ini hanya untuk tampilan, karena bisa dilewati.
 export default function AdminPage() {
-  const { user, logout } = useShop()
+  const { user, logout, loadAdminOrders } = useShop()
   // Tab admin yang sedang dibuka.
   const [tab, setTab] = useState('ringkasan')
+  // Pesan error kalau pesanan gagal diambil. '' artinya tidak ada.
+  const [loadError, setLoadError] = useState('')
+  const isAdmin = user?.role === 'admin'
 
-  if (user?.role !== 'admin') return <AdminLogin />
+  // Mengambil semua pesanan setelah admin masuk.
+  // Kapan jalan: setelah tampilan pertama, lalu setiap kali isAdmin berubah (misalnya baru login).
+  // loadAdminOrders tidak pernah berubah karena memakai useCallback di ShopContext.
+  useEffect(() => {
+    if (!isAdmin) return
+    const load = async () => {
+      const result = await loadAdminOrders()
+      setLoadError(result.ok ? '' : result.message)
+    }
+    load()
+  }, [isAdmin, loadAdminOrders])
+
+  if (!isAdmin) return <AdminLogin />
 
   return (
     <div className="min-h-screen bg-bg-cream">
@@ -48,6 +63,7 @@ export default function AdminPage() {
       <div className="mx-auto max-w-[1280px] px-5 py-8 sm:px-8">
         <h1 className="mb-1 font-headline text-4xl text-neutral-dark">Dashboard</h1>
         <p className="mb-6 text-neutral-dark/60">Kelola produk dan pesanan Madu Donut.</p>
+        {loadError && <p role="alert" className="mb-6 rounded-[12px] bg-accent-red/10 px-4 py-3 text-sm text-accent-red">{loadError}</p>}
 
         <nav className="mb-8 flex gap-2 overflow-x-auto pb-1" role="tablist">
           {TABS.map((t) => (
@@ -102,7 +118,7 @@ function AdminLogin() {
 }
 
 function Overview({ onGoTo }) {
-  const { orders, products } = useShop()
+  const { adminOrders: orders, products } = useShop()
   const valid = orders.filter((o) => o.status !== 'Dibatalkan')
   const revenue = valid.reduce((sum, o) => sum + o.total, 0)
   const waiting = orders.filter((o) => o.status === 'Menunggu Konfirmasi').length
@@ -178,13 +194,15 @@ const EMPTY_PRODUCT = { name: '', category: '', price: '', description: '', imag
 const IMAGE_OPTIONS = Array.from({ length: 9 }, (_, i) => `/images/menu-${i + 1}.jpg`)
 
 function ProductManager() {
-  const { products, categories, saveProduct, deleteProduct, resetProducts, showToast } = useShop()
+  const { products, categories, saveProduct, deleteProduct, showToast } = useShop()
   // Produk yang sedang diedit atau ditambah.
   const [editing, setEditing] = useState(null) // null = form tertutup
   // Id produk yang menunggu konfirmasi hapus.
   const [confirmDelete, setConfirmDelete] = useState(null)
   // Pesan error form produk. '' artinya tidak ada.
   const [error, setError] = useState('')
+  // true selama produk sedang disimpan atau dihapus, supaya tombol tidak diklik dua kali.
+  const [isSaving, setIsSaving] = useState(false)
   const categoryOptions = categories.filter((c) => c !== 'All')
 
   const openForm = (product) => {
@@ -192,14 +210,26 @@ function ProductManager() {
     setEditing(product ? { ...product } : { ...EMPTY_PRODUCT, category: categoryOptions[0] ?? '' })
   }
 
-  const submit = (event) => {
+  // async karena produk disimpan ke database lewat server. Server juga mengecek isinya.
+  const submit = async (event) => {
     event.preventDefault()
     const price = Number(editing.price)
     if (editing.name.trim().length < 3) return setError('Nama produk minimal 3 karakter.')
-    if (!Number.isFinite(price) || price < 1000) return setError('Harga minimal Rp 1.000.')
-    saveProduct({ ...editing, name: editing.name.trim(), description: editing.description.trim(), price })
+    if (!Number.isInteger(price) || price < 1000) return setError('Harga minimal Rp 1.000, tanpa koma.')
+    setIsSaving(true)
+    const result = await saveProduct({ ...editing, name: editing.name.trim(), description: editing.description.trim(), price })
+    setIsSaving(false)
+    if (!result.ok) return setError(result.message)
     showToast(editing.id ? 'Produk diperbarui' : 'Produk ditambahkan')
     setEditing(null)
+  }
+
+  const remove = async (product) => {
+    setIsSaving(true)
+    const result = await deleteProduct(product.id)
+    setIsSaving(false)
+    setConfirmDelete(null)
+    showToast(result.ok ? 'Produk dihapus' : result.message)
   }
 
   return (
@@ -207,7 +237,6 @@ function ProductManager() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-neutral-dark/65">{products.length} produk</p>
         <div className="flex gap-2">
-          <button type="button" onClick={() => { resetProducts(); showToast('Produk kembali ke data awal') }} className="rounded-full border border-neutral-dark/25 bg-white px-4 py-2.5 text-sm font-semibold text-neutral-dark hover:bg-white/70">Reset data awal</button>
           <button type="button" onClick={() => openForm(null)} className="inline-flex items-center gap-2 rounded-full bg-neutral-dark px-5 py-2.5 text-sm font-semibold text-white hover:bg-choco-dark">
             <Icon name="plus" className="size-4" /> Tambah Produk
           </button>
@@ -235,7 +264,7 @@ function ProductManager() {
             {error && <p role="alert" className="text-sm text-accent-red">{error}</p>}
             <div className="ml-auto flex gap-2">
               <button type="button" onClick={() => setEditing(null)} className="rounded-full border border-neutral-dark/25 px-5 py-2.5 text-sm font-semibold">Batal</button>
-              <button type="submit" className="rounded-full bg-neutral-dark px-5 py-2.5 text-sm font-semibold text-white hover:bg-accent-dark">Simpan</button>
+              <button type="submit" disabled={isSaving} className="rounded-full bg-neutral-dark px-5 py-2.5 text-sm font-semibold text-white hover:bg-accent-dark disabled:opacity-60">{isSaving ? 'Menyimpan...' : 'Simpan'}</button>
             </div>
           </div>
         </form>
@@ -261,7 +290,7 @@ function ProductManager() {
                   <div className="flex justify-end gap-2">
                     {confirmDelete === p.id ? (
                       <>
-                        <button type="button" onClick={() => { deleteProduct(p.id); setConfirmDelete(null); showToast('Produk dihapus') }} className="rounded-full bg-accent-red px-3 py-1.5 text-xs font-semibold text-white">Ya, hapus</button>
+                        <button type="button" disabled={isSaving} onClick={() => remove(p)} className="rounded-full bg-accent-red px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">Ya, hapus</button>
                         <button type="button" onClick={() => setConfirmDelete(null)} className="rounded-full border border-neutral-dark/25 px-3 py-1.5 text-xs font-semibold">Batal</button>
                       </>
                     ) : (
@@ -282,12 +311,23 @@ function ProductManager() {
 }
 
 function OrderManager() {
-  const { orders, updateOrderStatus, showToast } = useShop()
+  const { adminOrders: orders, updateOrderStatus, showToast } = useShop()
   // Filter status pesanan yang sedang dipilih.
   const [filter, setFilter] = useState('Semua')
   // Nomor pesanan yang detailnya sedang terbuka. null artinya tidak ada.
   const [open, setOpen] = useState(null)
+  // Nomor pesanan yang statusnya sedang disimpan. null artinya tidak ada.
+  const [savingId, setSavingId] = useState(null)
   const shown = filter === 'Semua' ? orders : orders.filter((o) => o.status === filter)
+
+  // Status disimpan ke database. Kalau server menolak, pilihan di layar kembali ke status lama,
+  // karena select memakai o.status yang tidak berubah.
+  const changeStatus = async (order, status) => {
+    setSavingId(order.id)
+    const result = await updateOrderStatus(order.id, status)
+    setSavingId(null)
+    showToast(result.ok ? `${order.id}: ${status}` : result.message)
+  }
 
   return (
     <div className="flex flex-col gap-5">
@@ -312,7 +352,8 @@ function OrderManager() {
                 </button>
                 <strong className="text-accent-dark">{formatRupiah(o.total)}</strong>
                 <label className="sr-only" htmlFor={`status-${o.id}`}>Status {o.id}</label>
-                <select id={`status-${o.id}`} value={o.status} onChange={(e) => { updateOrderStatus(o.id, e.target.value); showToast(`${o.id}: ${e.target.value}`) }} className="rounded-full border border-neutral-dark/20 bg-cream-deep px-3 py-2 text-xs font-semibold text-neutral-dark">
+                {/* Pesanan batal dikunci, karena server menolak menghidupkannya lagi. */}
+                <select id={`status-${o.id}`} value={o.status} disabled={savingId === o.id || o.status === 'Dibatalkan'} onChange={(e) => changeStatus(o, e.target.value)} className="rounded-full border border-neutral-dark/20 bg-cream-deep px-3 py-2 text-xs font-semibold text-neutral-dark disabled:opacity-60">
                   {ORDER_STATUSES.map((s) => <option key={s}>{s}</option>)}
                 </select>
               </div>
@@ -325,9 +366,9 @@ function OrderManager() {
                   <dl className="flex flex-col gap-1.5 text-neutral-dark/75">
                     <div><dt className="inline font-semibold text-neutral-dark">HP: </dt><dd className="inline">{o.customer.phone}</dd></div>
                     {o.delivery === 'antar' && <div><dt className="inline font-semibold text-neutral-dark">Alamat: </dt><dd className="inline">{o.customer.address}</dd></div>}
-                    <div><dt className="inline font-semibold text-neutral-dark">Bayar: </dt><dd className="inline uppercase">{o.payment}</dd></div>
+                    <div><dt className="inline font-semibold text-neutral-dark">Bayar: </dt><dd className="inline"><span className="uppercase">{o.payment}</span>{o.payment !== 'cod' && ` · ${PAYMENT_STATUS_TEXT[o.paymentStatus] ?? o.paymentStatus}`}</dd></div>
                     {o.customer.note && <div><dt className="inline font-semibold text-neutral-dark">Catatan: </dt><dd className="inline">{o.customer.note}</dd></div>}
-                    <div><dt className="inline font-semibold text-neutral-dark">Akun: </dt><dd className="inline">{o.userEmail ?? 'Tamu'}</dd></div>
+                    <div><dt className="inline font-semibold text-neutral-dark">Akun: </dt><dd className="inline">{o.userEmail ?? 'Tanpa akun (pesanan lama)'}</dd></div>
                   </dl>
                 </div>
               )}

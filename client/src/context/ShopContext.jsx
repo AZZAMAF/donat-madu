@@ -2,12 +2,14 @@ import { createAuthClient } from 'better-auth/client'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { API_URL, STORAGE_KEYS } from '../data/store'
 import useLocalStorage from '../hooks/useLocalStorage'
+import { getFulfillmentCode, toClientOrder } from '../utils/order'
 
 // Semua data yang dipakai bersama oleh banyak halaman ada di sini:
 // produk, keranjang, wishlist, akun, pesanan, dan voucher yang sedang dipakai.
 //
-// Yang dari database (lewat server): daftar menu, login, pesanan baru, pembayaran, dan pembatalan oleh pembeli.
-// Yang masih simulasi di localStorage: alamat, edit data diri, edit produk admin, dan ubah status oleh admin.
+// Yang dari database (lewat server): daftar menu, login, pesanan, pembayaran, pembatalan,
+// serta edit produk dan ubah status pesanan oleh admin.
+// Yang masih simulasi di localStorage: alamat dan edit data diri.
 //
 // useLocalStorage dipakai seperti useState, tapi isinya tidak hilang saat halaman di-refresh.
 const ShopContext = createContext(null)
@@ -26,8 +28,29 @@ export function ShopProvider({ children }) {
   const [loading, setLoading] = useState(true)
   // Pesan error kalau menu gagal diambil. null artinya tidak ada error.
   const [error, setError] = useState(null)
-  // Daftar produk versi admin (simulasi). null artinya admin belum mengedit apa pun.
-  const [customProducts, setCustomProducts] = useLocalStorage(STORAGE_KEYS.products, null)
+
+  // Mengambil menu dari server Express, yang membacanya dari PostgreSQL.
+  // Dibuat terpisah dari useEffect, supaya bisa dipanggil lagi setelah admin mengubah produk.
+  // []: fungsi cukup dibuat sekali karena hanya memakai fungsi set dari useState.
+  const loadMenu = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/menu`)
+      // fetch tidak menganggap status 500 sebagai error, jadi harus dicek sendiri.
+      if (!response.ok) {
+        throw new Error('Server menjawab dengan status ' + response.status)
+      }
+      const data = await response.json()
+      setBaseMenu(data.items)
+      setCategories(data.categories)
+      setError(null)
+    } catch (fetchError) {
+      console.error('Gagal memuat menu:', fetchError)
+      setError('Gagal memuat menu.')
+    } finally {
+      // Dijalankan saat berhasil maupun gagal, supaya tulisan "Memuat menu..." selalu hilang.
+      setLoading(false)
+    }
+  }, [])
 
   // TUGAS: FETCH DATA DENGAN useEffect.
   // Mengambil menu dari server Express, yang membacanya dari PostgreSQL.
@@ -35,51 +58,60 @@ export function ShopProvider({ children }) {
   // Arti dependency array []: tidak ada nilai yang dipantau, jadi effect tidak diulang saat
   // state berubah. Tanpa [], setiap setBaseMenu memicu render, lalu fetch lagi, tanpa henti.
   // (Di mode dev request terlihat dua kali karena StrictMode sengaja mengulang effect.)
+  // loadMenu tidak pernah berubah (lihat useCallback di atas), jadi effect ini tetap jalan sekali.
   useEffect(() => {
-    // Fungsi async dibuat di dalam, karena fungsi yang diberikan ke useEffect tidak boleh async.
-    const loadMenu = async () => {
-      try {
-        const response = await fetch(`${API_URL}/api/menu`)
-        // fetch tidak menganggap status 500 sebagai error, jadi harus dicek sendiri.
-        if (!response.ok) {
-          throw new Error('Server menjawab dengan status ' + response.status)
-        }
-        const data = await response.json()
-        setBaseMenu(data.items)
-        setCategories(data.categories)
-      } catch (fetchError) {
-        console.error('Gagal memuat menu:', fetchError)
-        setError('Gagal memuat menu.')
-      } finally {
-        // Dijalankan saat berhasil maupun gagal, supaya tulisan "Memuat menu..." selalu hilang.
-        setLoading(false)
-      }
-    }
-
     loadMenu()
-  }, [])
+  }, [loadMenu])
 
-  // Kalau admin pernah mengedit produk di browser ini, versi admin yang tampil, bukan dari database.
-  const products = customProducts ?? baseMenu
+  const products = baseMenu
   // Mencari satu produk. Number() dipakai karena id dari URL berupa teks.
   // [products]: fungsi ini dibuat ulang hanya saat daftar produk berubah.
   const getProduct = useCallback((id) => products.find((p) => p.id === Number(id)), [products])
 
-  // Admin menyimpan produk (simulasi, hanya di browser ini). Ada id = edit, tanpa id = produk baru.
-  // Produk baru tidak ada di database, jadi server akan menolaknya saat checkout.
-  const saveProduct = (product) => {
-    const list = products
-    if (product.id) {
-      setCustomProducts(list.map((p) => (p.id === product.id ? product : p)))
-    } else {
-      const nextId = list.reduce((max, p) => Math.max(max, p.id), 0) + 1
-      setCustomProducts([...list, { ...product, id: nextId }])
+  // Mengirim request admin ke server, lalu membaca jawabannya.
+  // Hasilnya { ok: true, data } kalau berhasil, atau { ok: false, message } kalau gagal.
+  const adminRequest = async (path, method, body) => {
+    try {
+      const response = await fetch(`${API_URL}/api/admin${path}`, {
+        method: method,
+        // Cookie login harus ikut, karena server mengecek role admin dari session.
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        return { ok: false, message: data.message }
+      }
+      return { ok: true, data: data }
+    } catch (fetchError) {
+      console.error('Request admin gagal:', fetchError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
     }
   }
-  // Admin menghapus produk (simulasi, database tidak berubah).
-  const deleteProduct = (id) => setCustomProducts(products.filter((p) => p.id !== id))
-  // Membuang semua editan admin, sehingga menu dari database tampil lagi.
-  const resetProducts = () => setCustomProducts(null)
+
+  // Admin menyimpan produk ke database. Ada id = edit, tanpa id = produk baru.
+  // Setelah berhasil, menu diambil ulang supaya toko dan dashboard memakai data terbaru.
+  const saveProduct = async (product) => {
+    const body = {
+      name: product.name,
+      description: product.description,
+      price: product.price,
+      category: product.category,
+      image: product.image,
+    }
+    const result = product.id
+      ? await adminRequest(`/menu/${product.id}`, 'PUT', body)
+      : await adminRequest('/menu', 'POST', body)
+    if (result.ok) await loadMenu()
+    return result
+  }
+  // Admin menghapus produk. Di database produknya hanya disembunyikan, supaya pesanan lama tetap utuh.
+  const deleteProduct = async (id) => {
+    const result = await adminRequest(`/menu/${id}`, 'DELETE')
+    if (result.ok) await loadMenu()
+    return result
+  }
 
   // --- TOAST (notifikasi kecil) ---
   // Notifikasi yang sedang tampil. null artinya tidak ada.
@@ -173,6 +205,9 @@ export function ShopProvider({ children }) {
       localStorage.removeItem('madu_donat_users')
       localStorage.removeItem('madu_donat_session')
       localStorage.removeItem('madu_donat_remember')
+      // Salinan pesanan dan produk editan admin versi lama. Sekarang keduanya dibaca dari database.
+      localStorage.removeItem(STORAGE_KEYS.oldOrders)
+      localStorage.removeItem(STORAGE_KEYS.oldProducts)
 
       try {
         // data bernilai null kalau belum login.
@@ -287,9 +322,62 @@ export function ShopProvider({ children }) {
   }
 
   // --- PESANAN ---
-  // Salinan pesanan di browser ini, untuk halaman sukses, riwayat profil, dan admin.
-  // Pesanan aslinya tersimpan di PostgreSQL.
-  const [orders, setOrders] = useLocalStorage(STORAGE_KEYS.orders, [])
+  // Pesanan milik akun yang sedang login, dari database. Dipakai halaman sukses dan riwayat profil.
+  const [orders, setOrders] = useState([])
+  // true selama riwayat pesanan masih diambil, supaya halaman sukses tidak menampilkan "tidak ditemukan".
+  const [isOrdersLoading, setIsOrdersLoading] = useState(true)
+  // Email akun, atau null kalau belum login. Dipakai sebagai dependency di bawah.
+  const accountEmail = account?.email ?? null
+
+  // Mengambil riwayat pesanan setiap kali akun berganti (login, logout, atau selesai membaca session).
+  // Kapan jalan: setelah session selesai dibaca, lalu setiap kali accountEmail berubah.
+  // Arti dependency array [accountEmail, isSessionLoading]: tidak diulang saat state lain berubah.
+  useEffect(() => {
+    if (isSessionLoading) return
+    if (!accountEmail) {
+      setOrders([])
+      setIsOrdersLoading(false)
+      return
+    }
+    // ignore menjadi true kalau akun sudah berganti sebelum fetch selesai,
+    // supaya pesanan akun lama tidak menimpa pesanan akun baru.
+    let ignore = false
+    const loadMyOrders = async () => {
+      setIsOrdersLoading(true)
+      try {
+        const response = await fetch(`${API_URL}/api/my-orders`, { credentials: 'include' })
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.message)
+        if (!ignore) setOrders(data.orders.map(toClientOrder))
+      } catch (fetchError) {
+        console.error('Gagal memuat riwayat pesanan:', fetchError)
+      } finally {
+        if (!ignore) setIsOrdersLoading(false)
+      }
+    }
+    loadMyOrders()
+    return () => { ignore = true }
+  }, [accountEmail, isSessionLoading])
+
+  // --- PESANAN UNTUK ADMIN ---
+  // Semua pesanan dari semua pembeli. Hanya diisi saat dashboard admin dibuka.
+  const [adminOrders, setAdminOrders] = useState([])
+  // Mengambil semua pesanan dari server. Server menolak (403) kalau bukan admin.
+  // []: fungsi cukup dibuat sekali, supaya useEffect di AdminPage tidak berulang terus.
+  const loadAdminOrders = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/admin/orders`, { credentials: 'include' })
+      const data = await response.json()
+      if (!response.ok) {
+        return { ok: false, message: data.message }
+      }
+      setAdminOrders(data.orders.map(toClientOrder))
+      return { ok: true }
+    } catch (fetchError) {
+      console.error('Gagal memuat pesanan admin:', fetchError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }, [])
 
   // Mengirim pesanan ke server supaya disimpan ke database.
   // Hasilnya { ok: true, order } kalau berhasil, atau { ok: false, message } kalau gagal.
@@ -332,38 +420,12 @@ export function ShopProvider({ children }) {
         return { ok: false, message: data.message }
       }
 
-      // Server tidak mengirim gambar, jadi gambarnya diambil dari keranjang.
-      const savedItems = []
-      for (const savedItem of data.items) {
+      // Server tidak mengirim gambar dan email, jadi gambarnya diambil dari keranjang.
+      const itemsWithImage = data.items.map((savedItem) => {
         const cartItem = orderData.items.find((item) => item.id === savedItem.id)
-        savedItems.push({
-          id: savedItem.id,
-          name: savedItem.name,
-          price: savedItem.price,
-          image: cartItem.image,
-          qty: savedItem.quantity,
-        })
-      }
-
-      // Nama kolom database diubah ke nama yang sudah dipakai halaman-halaman lain.
-      const order = {
-        id: data.order.order_code,
-        items: savedItems,
-        customer: orderData.customer,
-        delivery: data.order.delivery_method,
-        payment: data.order.payment_method,
-        subtotal: data.order.subtotal,
-        shipping: data.order.shipping_fee,
-        discount: data.order.discount,
-        total: data.order.total,
-        voucherCode: data.order.voucher_code,
-        userEmail: user?.email ?? null,
-        // Di database statusnya 'pending', di layar ditulis dalam bahasa Indonesia.
-        status: 'Menunggu Konfirmasi',
-        // Status pembayaran asli dari database. Dipisah dari status di atas, yang diubah admin.
-        paymentStatus: data.order.status,
-        createdAt: data.order.created_at,
-      }
+        return { ...savedItem, image: cartItem.image }
+      })
+      const order = toClientOrder({ ...data.order, items: itemsWithImage, user_email: user?.email })
       setOrders((current) => [order, ...current])
       clearCart()
       setVoucherCode('')
@@ -399,9 +461,16 @@ export function ShopProvider({ children }) {
       console.error('Gagal mengecek pembayaran:', fetchError)
     }
   }, [setOrders])
-  // Admin mengganti status pesanan (simulasi, status di database tetap 'pending').
-  const updateOrderStatus = (id, status) =>
-    setOrders((current) => current.map((o) => (o.id === id ? { ...o, status } : o)))
+  // Admin mengganti status pesanan di database. status berupa tulisan di layar, contoh 'Diproses'.
+  // Hasilnya { ok: true } kalau berhasil, atau { ok: false, message } kalau gagal.
+  const updateOrderStatus = async (id, status) => {
+    const result = await adminRequest(`/orders/${id}/status`, 'PATCH', { status: getFulfillmentCode(status) })
+    if (!result.ok) return result
+    // Pesanan diganti dengan versi dari database, termasuk status pembayaran yang mungkin ikut berubah.
+    const saved = toClientOrder(result.data.order)
+    setAdminOrders((current) => current.map((o) => (o.id === id ? saved : o)))
+    return { ok: true }
+  }
   // Meminta alamat halaman pembayaran ke server.
   // Hasilnya { ok: true, paymentUrl } kalau berhasil, atau { ok: false, message } kalau gagal.
   const getPaymentUrl = async (id) => {
@@ -459,12 +528,13 @@ export function ShopProvider({ children }) {
   const getOrder = (id) => orders.find((o) => o.id === id)
 
   const value = {
-    products, categories, loading, error, getProduct, saveProduct, deleteProduct, resetProducts,
+    products, categories, loading, error, getProduct, saveProduct, deleteProduct,
     cart, isCartOpen, setIsCartOpen, addToCart, removeFromCart, changeQty, clearCart, totalQty,
     voucherCode, setVoucherCode,
     wishlist, isWishlisted, toggleWishlist,
     user, isSessionLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
-    orders, placeOrder, checkPayment, getPaymentUrl, payOrder, updateOrderStatus, cancelOrder, getOrder,
+    orders, isOrdersLoading, placeOrder, checkPayment, getPaymentUrl, payOrder, cancelOrder, getOrder,
+    adminOrders, loadAdminOrders, updateOrderStatus,
     toast, showToast,
   }
 

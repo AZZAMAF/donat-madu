@@ -11,8 +11,9 @@ export const STORAGE_KEYS = {
   wishlist: 'madu_donat_wishlist',
   notes: 'madu_donat_wishlist_notes',
   profiles: 'madu_donat_profiles',
-  orders: 'madu_donat_orders',
-  products: 'madu_donat_products',
+  // Dua key lama: dulu pesanan dan produk editan admin disimpan di browser. Sekarang hanya dihapus saat halaman dibuka.
+  oldOrders: 'madu_donat_orders',
+  oldProducts: 'madu_donat_products',
   voucher: 'madu_donat_voucher',
   lastEmail: 'madu_donat_last_email',
 }
