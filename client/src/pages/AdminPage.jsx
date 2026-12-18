@@ -7,7 +7,7 @@ import Toast from '../components/Toast'
 import { useShop } from '../context/ShopContext'
 import { BRAND } from '../data/content'
 import { categoryLabel, formatRupiah, formatTanggal } from '../utils/format'
-import { isOrderEarned, ORDER_STATUSES, PAYMENT_STATUS_TEXT } from '../utils/order'
+import { getFulfillmentCode, ORDER_STATUSES, PAYMENT_STATUS_TEXT } from '../utils/order'
 
 const inputClass =
   'w-full rounded-[10px] border border-neutral-dark/20 bg-white px-3 py-2.5 text-sm text-neutral-dark outline-none transition focus:border-secondary'
@@ -22,34 +22,12 @@ const TABS = [
 // Produk dan pesanan dibaca dan diubah lewat server (/api/admin/...), yang mengecek role admin sendiri.
 // Pengecekan role di halaman ini hanya untuk tampilan, karena bisa dilewati.
 export default function AdminPage() {
-  const { user, logout, loadAdminOrders } = useShop()
+  const { user, logout } = useShop()
   // Tab admin yang sedang dibuka.
   const [tab, setTab] = useState('ringkasan')
-  // Pesan error kalau pesanan gagal diambil. '' artinya tidak ada.
-  const [loadError, setLoadError] = useState('')
-  // true selama pesanan sedang diambil ulang lewat tombol "Muat ulang".
-  const [isReloading, setIsReloading] = useState(false)
+  // Angka yang dinaikkan tombol "Muat ulang". Ringkasan dan daftar pesanan mengambil data lagi setiap kali angka ini berubah.
+  const [reloadKey, setReloadKey] = useState(0)
   const isAdmin = user?.role === 'admin'
-
-  // Pesanan baru dari pembeli tidak muncul sendiri, jadi admin bisa mengambil ulang lewat tombol ini.
-  const reload = async () => {
-    setIsReloading(true)
-    const result = await loadAdminOrders()
-    setIsReloading(false)
-    setLoadError(result.ok ? '' : result.message)
-  }
-
-  // Mengambil semua pesanan setelah admin masuk.
-  // Kapan jalan: setelah tampilan pertama, lalu setiap kali isAdmin berubah (misalnya baru login).
-  // loadAdminOrders tidak pernah berubah karena memakai useCallback di ShopContext.
-  useEffect(() => {
-    if (!isAdmin) return
-    const load = async () => {
-      const result = await loadAdminOrders()
-      setLoadError(result.ok ? '' : result.message)
-    }
-    load()
-  }, [isAdmin, loadAdminOrders])
 
   if (!isAdmin) return <AdminLogin />
 
@@ -76,11 +54,11 @@ export default function AdminPage() {
             <h1 className="mb-1 font-headline text-4xl text-neutral-dark">Dashboard</h1>
             <p className="text-neutral-dark/60">Kelola produk dan pesanan Madu Donut.</p>
           </div>
-          <button type="button" onClick={reload} disabled={isReloading} className="h-11 shrink-0 whitespace-nowrap rounded-full border border-neutral-dark/25 bg-white px-4 py-2.5 text-sm font-semibold text-neutral-dark hover:bg-white/70 disabled:opacity-60">
-            {isReloading ? 'Memuat...' : 'Muat ulang pesanan'}
+          {/* Pesanan baru dari pembeli tidak muncul sendiri, jadi admin bisa mengambil ulang lewat tombol ini. */}
+          <button type="button" onClick={() => setReloadKey((key) => key + 1)} className="h-11 shrink-0 whitespace-nowrap rounded-full border border-neutral-dark/25 bg-white px-4 py-2.5 text-sm font-semibold text-neutral-dark hover:bg-white/70">
+            Muat ulang pesanan
           </button>
         </div>
-        {loadError && <p role="alert" className="mb-6 rounded-[12px] bg-accent-red/10 px-4 py-3 text-sm text-accent-red">{loadError}</p>}
 
         <nav className="mb-8 flex gap-2 overflow-x-auto pb-1" role="tablist">
           {TABS.map((t) => (
@@ -90,9 +68,9 @@ export default function AdminPage() {
           ))}
         </nav>
 
-        {tab === 'ringkasan' && <Overview onGoTo={setTab} />}
+        {tab === 'ringkasan' && <Overview onGoTo={setTab} reloadKey={reloadKey} />}
         {tab === 'produk' && <ProductManager />}
-        {tab === 'pesanan' && <OrderManager />}
+        {tab === 'pesanan' && <OrderManager reloadKey={reloadKey} />}
       </div>
       <Toast />
     </div>
@@ -134,26 +112,47 @@ function AdminLogin() {
   )
 }
 
-function Overview({ onGoTo }) {
-  const { adminOrders: orders, products } = useShop()
-  // Hanya pesanan yang uangnya benar-benar masuk (lihat isOrderEarned di utils/order.js).
-  // Pesanan yang belum dibayar, kedaluwarsa, atau gagal tidak dihitung.
-  const earned = orders.filter(isOrderEarned)
-  const revenue = earned.reduce((sum, o) => sum + o.total, 0)
-  const waiting = orders.filter((o) => o.status === 'Menunggu Konfirmasi').length
+// Pesan error yang tampil di atas tab kalau data admin gagal diambil.
+function LoadError({ message }) {
+  return <p role="alert" className="rounded-[12px] bg-accent-red/10 px-4 py-3 text-sm text-accent-red">{message}</p>
+}
 
-  // Hitung donat terlaris dari pesanan yang sama dengan pendapatan.
-  const sold = {}
-  earned.forEach((o) => o.items.forEach((i) => { sold[i.name] = (sold[i.name] ?? 0) + i.qty }))
-  const best = Object.entries(sold).sort((a, b) => b[1] - a[1]).slice(0, 5)
+// Tab Ringkasan. Semua angka dihitung server (GET /api/admin/summary), bukan dari daftar pesanan di browser.
+function Overview({ onGoTo, reloadKey }) {
+  const { products, loadAdminSummary } = useShop()
+  // Data ringkasan dari server. null selama belum datang.
+  const [summary, setSummary] = useState(null)
+  // Pesan error kalau ringkasan gagal diambil. '' artinya tidak ada.
+  const [error, setError] = useState('')
+
+  // Kapan jalan: saat tab dibuka, lalu setiap kali tombol "Muat ulang" ditekan (reloadKey berubah).
+  // ignore mencegah jawaban lama menimpa jawaban baru kalau tombol ditekan berkali-kali.
+  useEffect(() => {
+    let ignore = false
+    const load = async () => {
+      const result = await loadAdminSummary()
+      if (ignore) return
+      if (result.ok) setSummary(result.data)
+      setError(result.ok ? '' : result.message)
+    }
+    load()
+    return () => { ignore = true }
+  }, [reloadKey, loadAdminSummary])
+
+  if (error) return <LoadError message={error} />
+  if (!summary) return <p className="text-neutral-dark/60">Memuat ringkasan...</p>
+
+  const orders = summary.latestOrders
+  const best = summary.bestSellers.map((item) => [item.name, item.quantity])
   const maxSold = best[0]?.[1] ?? 1
 
   return (
     <div className="flex flex-col gap-6">
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="Pendapatan" value={formatRupiah(revenue)} icon="chart" />
-        <StatCard label="Total pesanan" value={orders.length} icon="bag" />
-        <StatCard label="Menunggu konfirmasi" value={waiting} icon="check" highlight={waiting > 0} />
+        <StatCard label="Pendapatan" value={formatRupiah(summary.revenue)} icon="chart" />
+        <StatCard label="Total pesanan" value={summary.totalOrders} icon="bag" />
+        {/* Hanya pesanan yang bisa langsung diproses: COD baru dan pesanan online yang sudah lunas. */}
+        <StatCard label="Perlu diproses" value={summary.needsAction} icon="check" highlight={summary.needsAction > 0} />
         <StatCard label="Produk aktif" value={products.length} icon="box" />
       </div>
 
@@ -183,7 +182,7 @@ function Overview({ onGoTo }) {
             <p className="text-sm text-neutral-dark/60">Belum ada pesanan. Coba buat pesanan dari halaman toko.</p>
           ) : (
             <ul className="divide-y divide-neutral-dark/10">
-              {orders.slice(0, 5).map((o) => (
+              {orders.map((o) => (
                 <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
                   <div><p className="font-semibold text-neutral-dark">{o.customer.name}</p><p className="text-xs text-neutral-dark/55">{o.id}</p></div>
                   <div className="flex items-center gap-3"><StatusBadge status={o.status} /><span className="font-semibold">{formatRupiah(o.total)}</span></div>
@@ -329,31 +328,79 @@ function ProductManager() {
   )
 }
 
-function OrderManager() {
-  const { adminOrders: orders, updateOrderStatus, showToast } = useShop()
-  // Filter status pesanan yang sedang dipilih.
+// Tab Pesanan. Pesanan diambil per halaman (20 pesanan) dan disaring di server.
+function OrderManager({ reloadKey }) {
+  const { loadAdminOrders, updateOrderStatus, showToast } = useShop()
+  // Filter status pesanan yang sedang dipilih, berupa tulisan di layar ('Semua' atau salah satu ORDER_STATUSES).
   const [filter, setFilter] = useState('Semua')
+  // Halaman yang sedang dibuka, mulai dari 1.
+  const [page, setPage] = useState(1)
+  // Jawaban server untuk halaman ini: { orders, page, totalPages, counts }. null selama belum datang.
+  const [result, setResult] = useState(null)
+  // Pesan error kalau pesanan gagal diambil. '' artinya tidak ada.
+  const [error, setError] = useState('')
+  // Angka yang dinaikkan setelah status diubah, supaya halaman ini diambil ulang.
+  const [refreshKey, setRefreshKey] = useState(0)
   // Nomor pesanan yang detailnya sedang terbuka. null artinya tidak ada.
   const [open, setOpen] = useState(null)
   // Nomor pesanan yang statusnya sedang disimpan. null artinya tidak ada.
   const [savingId, setSavingId] = useState(null)
-  const shown = filter === 'Semua' ? orders : orders.filter((o) => o.status === filter)
 
-  // Status disimpan ke database. Kalau server menolak, pilihan di layar kembali ke status lama,
-  // karena select memakai o.status yang tidak berubah.
+  // Kapan jalan: saat tab dibuka, dan setiap kali filter, halaman, refreshKey, atau reloadKey berubah.
+  // ignore mencegah jawaban halaman lama menimpa halaman baru kalau admin cepat berpindah halaman.
+  useEffect(() => {
+    let ignore = false
+    const load = async () => {
+      const status = filter === 'Semua' ? '' : getFulfillmentCode(filter)
+      const response = await loadAdminOrders(status, page)
+      if (ignore) return
+      // Halaman bisa jadi kosong kalau pesanan terakhirnya baru pindah status. Pindah ke halaman terakhir yang ada.
+      if (response.ok && response.data.page > response.data.totalPages) {
+        setPage(response.data.totalPages)
+        return
+      }
+      if (response.ok) setResult(response.data)
+      setError(response.ok ? '' : response.message)
+    }
+    load()
+    return () => { ignore = true }
+  }, [filter, page, refreshKey, reloadKey, loadAdminOrders])
+
+  // Pindah halaman lewat tombol di bawah daftar, lalu kembali ke atas supaya pesanan pertama langsung terlihat.
+  const goToPage = (number) => {
+    setPage(number)
+    window.scrollTo({ top: 0 })
+  }
+
+  // Ganti filter selalu kembali ke halaman 1, karena jumlah halamannya berbeda.
+  const chooseFilter = (status) => {
+    setFilter(status)
+    setPage(1)
+  }
+
+  // Status disimpan ke database, lalu halaman diambil ulang. Kalau server menolak,
+  // pilihan di layar kembali ke status lama, karena select memakai o.status yang tidak berubah.
   const changeStatus = async (order, status) => {
     setSavingId(order.id)
-    const result = await updateOrderStatus(order.id, status)
+    const response = await updateOrderStatus(order.id, status)
     setSavingId(null)
-    showToast(result.ok ? `${order.id}: ${status}` : result.message)
+    showToast(response.ok ? `${order.id}: ${status}` : response.message)
+    if (response.ok) setRefreshKey((key) => key + 1)
   }
+
+  if (error) return <LoadError message={error} />
+  if (!result) return <p className="text-neutral-dark/60">Memuat pesanan...</p>
+
+  const shown = result.orders
+  // Jumlah per status dari server. Kuncinya kode database, jadi tulisan di tombol diubah dulu ke kode.
+  const countFor = (status) => (status === 'Semua' ? result.counts.semua : result.counts[getFulfillmentCode(status)])
 
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap gap-2">
         {['Semua', ...ORDER_STATUSES].map((s) => (
-          <button key={s} type="button" onClick={() => setFilter(s)} className={`rounded-full px-4 py-2 text-xs font-semibold transition ${filter === s ? 'bg-neutral-dark text-white' : 'bg-white text-neutral-dark hover:bg-white/70'}`}>
-            {s} ({s === 'Semua' ? orders.length : orders.filter((o) => o.status === s).length})
+          <button key={s} type="button" onClick={() => chooseFilter(s)} aria-pressed={filter === s} className={`rounded-full px-4 py-2 text-xs font-semibold transition ${filter === s ? 'bg-neutral-dark text-white' : 'bg-white text-neutral-dark hover:bg-white/70'}`}>
+            {s} ({countFor(s)})
           </button>
         ))}
       </div>
@@ -396,6 +443,14 @@ function OrderManager() {
             </li>
           ))}
         </ul>
+      )}
+
+      {result.totalPages > 1 && (
+        <nav className="flex items-center justify-center gap-3 text-sm" aria-label="Halaman pesanan">
+          <button type="button" onClick={() => goToPage(page - 1)} disabled={page <= 1} className="rounded-full border border-neutral-dark/25 bg-white px-4 py-2 font-semibold text-neutral-dark disabled:opacity-40">← Sebelumnya</button>
+          <span className="text-neutral-dark/70">Halaman {result.page} dari {result.totalPages}</span>
+          <button type="button" onClick={() => goToPage(page + 1)} disabled={page >= result.totalPages} className="rounded-full border border-neutral-dark/25 bg-white px-4 py-2 font-semibold text-neutral-dark disabled:opacity-40">Berikutnya →</button>
+        </nav>
       )}
     </div>
   )

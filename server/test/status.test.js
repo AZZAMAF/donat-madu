@@ -2,7 +2,7 @@
 // Tidak butuh server atau database. Jalankan: scripts/cek.sh status
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { canCancelOrder, canPayOrder, getOrderStatusText, isOrderEarned, toClientOrder } from '../../client/src/utils/order.js'
+import { canCancelOrder, canPayOrder, getOrderStatusText, toClientOrder } from '../../client/src/utils/order.js'
 
 // Satu baris pesanan seperti yang dikirim server. Kolom bisa ditimpa lewat changes.
 function serverRow(changes = {}) {
@@ -52,13 +52,4 @@ test('tombol bayar dan batal hanya untuk pesanan yang belum dibayar dan belum di
   assert.equal(canPayOrder(order({ payment_method: 'cod' })), false)
   assert.equal(canCancelOrder(order({ payment_method: 'cod' })), true)
   assert.equal(canCancelOrder(order({ payment_method: 'cod', fulfillment_status: 'diproses' })), false)
-})
-
-test('pendapatan hanya dari pesanan lunas dan COD yang selesai', () => {
-  assert.equal(isOrderEarned(order()), false)
-  assert.equal(isOrderEarned(order({ status: 'paid' })), true)
-  assert.equal(isOrderEarned(order({ status: 'paid', fulfillment_status: 'dibatalkan' })), false)
-  assert.equal(isOrderEarned(order({ status: 'expired', fulfillment_status: 'dibatalkan' })), false)
-  assert.equal(isOrderEarned(order({ payment_method: 'cod' })), false)
-  assert.equal(isOrderEarned(order({ payment_method: 'cod', fulfillment_status: 'selesai' })), true)
 })

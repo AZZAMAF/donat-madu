@@ -50,7 +50,11 @@ export async function startServer() {
   await migrate()
   serverProcess = spawn(process.execPath, ['server.js'], {
     cwd: SERVER_DIR,
-    env: { ...process.env, PORT: String(PORT), DATABASE_URL: TEST_DATABASE_URL, BETTER_AUTH_URL: BASE_URL },
+    env: {
+      ...process.env, PORT: String(PORT), DATABASE_URL: TEST_DATABASE_URL, BETTER_AUTH_URL: BASE_URL,
+      // Tes membuat puluhan pesanan dari satu IP dalam beberapa detik, jadi batas request dinaikkan.
+      ORDER_RATE_LIMIT: '100000', WRITE_RATE_LIMIT: '100000',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   // Error server ikut dicetak, supaya penyebab tes yang gagal kelihatan.

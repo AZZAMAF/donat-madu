@@ -414,25 +414,42 @@ export function ShopProvider({ children }) {
     return () => { ignore = true }
   }, [accountEmail, isSessionLoading])
 
-  // --- PESANAN UNTUK ADMIN ---
-  // Semua pesanan dari semua pembeli. Hanya diisi saat dashboard admin dibuka.
-  const [adminOrders, setAdminOrders] = useState([])
-  // Mengambil semua pesanan dari server. Server menolak (403) kalau bukan admin.
+  // --- DATA UNTUK ADMIN ---
+  // Datanya tidak disimpan di sini, tapi di AdminPage, karena hanya halaman itu yang memakainya.
+  // Server menolak (403) kalau akunnya bukan admin.
+
+  // GET ke /api/admin/... Hasilnya { ok: true, data } atau { ok: false, message }.
   // []: fungsi cukup dibuat sekali, supaya useEffect di AdminPage tidak berulang terus.
-  const loadAdminOrders = useCallback(async () => {
+  const adminGet = useCallback(async (path) => {
     try {
-      const response = await fetch(`${API_URL}/api/admin/orders`, { credentials: 'include' })
+      const response = await fetch(`${API_URL}/api/admin${path}`, { credentials: 'include' })
       const data = await response.json()
       if (!response.ok) {
         return { ok: false, message: data.message }
       }
-      setAdminOrders(data.orders.map(toClientOrder))
-      return { ok: true }
+      return { ok: true, data: data }
     } catch (fetchError) {
-      console.error('Gagal memuat pesanan admin:', fetchError)
+      console.error('Gagal memuat data admin:', fetchError)
       return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
     }
   }, [])
+
+  // Satu halaman pesanan. status berupa kode database ('' untuk semua), page mulai dari 1.
+  // Hasil data: { orders, page, totalPages, counts }.
+  const loadAdminOrders = useCallback(async (status, page) => {
+    const query = new URLSearchParams({ page: String(page) })
+    if (status) query.set('status', status)
+    const result = await adminGet('/orders?' + query.toString())
+    if (!result.ok) return result
+    return { ok: true, data: { ...result.data, orders: result.data.orders.map(toClientOrder) } }
+  }, [adminGet])
+
+  // Angka untuk tab Ringkasan. Hasil data: { revenue, totalOrders, needsAction, bestSellers, latestOrders }.
+  const loadAdminSummary = useCallback(async () => {
+    const result = await adminGet('/summary')
+    if (!result.ok) return result
+    return { ok: true, data: { ...result.data, latestOrders: result.data.latestOrders.map(toClientOrder) } }
+  }, [adminGet])
 
   // Mengirim pesanan ke server supaya disimpan ke database.
   // Hasilnya { ok: true, order } kalau berhasil, atau { ok: false, message } kalau gagal.
@@ -518,14 +535,11 @@ export function ShopProvider({ children }) {
     }
   }, [setOrders])
   // Admin mengganti status pesanan di database. status berupa tulisan di layar, contoh 'Diproses'.
-  // Hasilnya { ok: true } kalau berhasil, atau { ok: false, message } kalau gagal.
+  // Hasilnya { ok: true, order } dengan pesanan versi database, atau { ok: false, message } kalau gagal.
   const updateOrderStatus = async (id, status) => {
     const result = await adminRequest(`/orders/${id}/status`, 'PATCH', { status: getFulfillmentCode(status) })
     if (!result.ok) return result
-    // Pesanan diganti dengan versi dari database, termasuk status pembayaran yang mungkin ikut berubah.
-    const saved = toClientOrder(result.data.order)
-    setAdminOrders((current) => current.map((o) => (o.id === id ? saved : o)))
-    return { ok: true }
+    return { ok: true, order: toClientOrder(result.data.order) }
   }
   // Meminta alamat halaman pembayaran ke server.
   // Hasilnya { ok: true, paymentUrl } kalau berhasil, atau { ok: false, message } kalau gagal.
@@ -590,7 +604,7 @@ export function ShopProvider({ children }) {
     wishlist, isWishlisted, toggleWishlist,
     user, isSessionLoading, isAddressesLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
     orders, isOrdersLoading, placeOrder, checkPayment, getPaymentUrl, payOrder, cancelOrder, getOrder,
-    adminOrders, loadAdminOrders, updateOrderStatus,
+    loadAdminOrders, loadAdminSummary, updateOrderStatus,
     toast, showToast,
   }
 

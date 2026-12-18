@@ -3,7 +3,7 @@ import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
 import { auth } from './auth.js'
-import { CLIENT_URL, PAYMENT_DEADLINE_HOURS } from './config.js'
+import { CLIENT_URL, ORDER_RATE_LIMIT, PAYMENT_DEADLINE_HOURS, WRITE_RATE_LIMIT } from './config.js'
 import pool from './db.js'
 import { SHIPPING_FEE, VOUCHERS, calculateDiscount, isVoucherActive } from './vouchers.js'
 import { cancelPayment, createPayment, getPaymentStatus, simulatePayment, verifyCallback } from './payment-gateway.js'
@@ -36,10 +36,10 @@ function createLimiter(maxRequests, message) {
   })
 }
 
-// Membuat pesanan: 20 kali per 15 menit sudah jauh di atas kebutuhan pembeli biasa.
-const orderLimiter = createLimiter(20, 'Terlalu banyak pesanan dalam waktu singkat. Coba lagi beberapa menit lagi.')
-// Semua perubahan lain (alamat, bayar, batal, admin): 200 kali per 15 menit.
-const writeLimiter = createLimiter(200, 'Terlalu banyak permintaan. Coba lagi beberapa menit lagi.')
+// Membuat pesanan: bawaannya 20 kali per 15 menit, sudah jauh di atas kebutuhan pembeli biasa.
+const orderLimiter = createLimiter(ORDER_RATE_LIMIT, 'Terlalu banyak pesanan dalam waktu singkat. Coba lagi beberapa menit lagi.')
+// Semua perubahan lain (alamat, bayar, batal, admin): bawaannya 200 kali per 15 menit.
+const writeLimiter = createLimiter(WRITE_RATE_LIMIT, 'Terlalu banyak permintaan. Coba lagi beberapa menit lagi.')
 
 app.post('/api/orders', orderLimiter)
 // GET tidak dibatasi di sini, karena hanya membaca dan tidak mengubah database.
@@ -162,7 +162,8 @@ const FULFILLMENT_STATUSES = ['menunggu', 'diproses', 'dikirim', 'selesai', 'dib
 // Mengambil daftar pesanan beserta isi dan email pemiliknya, terbaru di atas.
 // whereSql dan params dipakai untuk menyaring, contoh: ('WHERE orders.user_id = $1', [5]).
 // whereSql selalu ditulis di kode ini sendiri, bukan dari input pengunjung, jadi aman dari SQL injection.
-async function loadOrders(whereSql, params) {
+// pageSql opsional untuk membatasi jumlah baris, contoh: 'LIMIT 20 OFFSET 40'. Angkanya juga dari kode sendiri.
+async function loadOrders(whereSql, params, pageSql = '') {
   // json_agg menggabungkan semua baris order_items satu pesanan menjadi satu daftar,
   // supaya tidak perlu satu query lagi untuk setiap pesanan.
   // Gambar diambil dari menu_items lewat JOIN. Produk yang sudah dihapus admin tetap punya gambar,
@@ -181,7 +182,8 @@ async function loadOrders(whereSql, params) {
      JOIN menu_items ON menu_items.id = order_items.menu_item_id
      ${whereSql}
      GROUP BY orders.id, "user".email
-     ORDER BY orders.created_at DESC`,
+     ORDER BY orders.created_at DESC, orders.id DESC
+     ${pageSql}`,
     params
   )
   return result.rows
@@ -947,15 +949,106 @@ async function readProductInput(body) {
   return { product: { name, description, price, image, categoryId: category.id } }
 }
 
-// GET /api/admin/orders: semua pesanan dari semua pembeli, untuk tab Pesanan dan Ringkasan.
+// Jumlah pesanan per halaman di tab Pesanan.
+const ADMIN_PAGE_SIZE = 20
+
+// Syarat SQL untuk pesanan yang uangnya sudah diterima: online yang lunas, atau COD yang selesai.
+// Pesanan yang dibatalkan admin tidak dihitung walaupun lunas, karena uangnya dikembalikan.
+const EARNED_ORDER_SQL = `orders.fulfillment_status <> 'dibatalkan' AND (
+  (orders.payment_method = 'cod' AND orders.fulfillment_status = 'selesai')
+  OR (orders.payment_method <> 'cod' AND orders.status = 'paid'))`
+
+// Syarat SQL untuk pesanan yang menunggu tindakan admin: COD baru, atau pesanan online yang sudah lunas.
+// Pesanan online yang belum dibayar tidak dihitung, karena admin belum boleh memprosesnya.
+const NEEDS_ACTION_SQL = `orders.fulfillment_status = 'menunggu' AND (
+  orders.payment_method = 'cod' OR orders.status = 'paid')`
+
+// GET /api/admin/orders?status=menunggu&page=2: satu halaman pesanan untuk tab Pesanan.
+// status boleh kosong (semua pesanan). Jawabannya juga berisi jumlah pesanan per status untuk tombol filter.
 app.get('/api/admin/orders', async (req, res) => {
+  const status = req.query.status || ''
+  if (status !== '' && !FULFILLMENT_STATUSES.includes(status)) {
+    return res.status(400).json({ message: 'Status tidak valid.' })
+  }
+  // Halaman yang bukan angka bulat positif dianggap halaman 1.
+  const page = /^[1-9]\d{0,5}$/.test(String(req.query.page || '')) ? Number(req.query.page) : 1
+
   try {
     await tryExpireOldOrders()
-    const orders = await loadOrders('', [])
-    res.json({ orders: orders })
+
+    let whereSql = ''
+    const params = []
+    if (status !== '') {
+      whereSql = 'WHERE orders.fulfillment_status = $1'
+      params.push(status)
+    }
+    const offset = (page - 1) * ADMIN_PAGE_SIZE
+    const orders = await loadOrders(whereSql, params, `LIMIT ${ADMIN_PAGE_SIZE} OFFSET ${offset}`)
+
+    // Jumlah per status, untuk angka di tombol filter dan untuk menghitung jumlah halaman.
+    const countResult = await pool.query('SELECT fulfillment_status, count(*)::int AS total FROM orders GROUP BY fulfillment_status')
+    const counts = { semua: 0 }
+    for (const code of FULFILLMENT_STATUSES) {
+      counts[code] = 0
+    }
+    for (const row of countResult.rows) {
+      counts[row.fulfillment_status] = row.total
+      counts.semua = counts.semua + row.total
+    }
+
+    const total = status === '' ? counts.semua : counts[status]
+    res.json({
+      orders: orders,
+      page: page,
+      pageSize: ADMIN_PAGE_SIZE,
+      totalPages: Math.max(1, Math.ceil(total / ADMIN_PAGE_SIZE)),
+      counts: counts,
+    })
   } catch (error) {
     console.error('Gagal mengambil pesanan admin:', error)
     res.status(500).json({ message: 'Gagal memuat pesanan.' })
+  }
+})
+
+// GET /api/admin/summary: angka untuk tab Ringkasan, dihitung di database
+// supaya browser tidak perlu mengambil semua pesanan.
+app.get('/api/admin/summary', async (req, res) => {
+  try {
+    await tryExpireOldOrders()
+
+    const totalsResult = await pool.query(
+      `SELECT
+         count(*)::int AS total_orders,
+         -- bigint, karena int berhenti di sekitar Rp 2,1 miliar.
+         COALESCE(sum(orders.total) FILTER (WHERE ${EARNED_ORDER_SQL}), 0)::bigint AS revenue,
+         (count(*) FILTER (WHERE ${NEEDS_ACTION_SQL}))::int AS needs_action
+       FROM orders`
+    )
+
+    // Donat terlaris dari pesanan yang sama dengan pendapatan. Dikelompokkan per nama di order_items,
+    // supaya donat yang sudah dihapus atau diganti namanya tetap terhitung sesuai nama saat dibeli.
+    const bestResult = await pool.query(
+      `SELECT order_items.item_name AS name, sum(order_items.quantity)::int AS quantity
+       FROM order_items JOIN orders ON orders.id = order_items.order_id
+       WHERE ${EARNED_ORDER_SQL}
+       GROUP BY order_items.item_name
+       ORDER BY quantity DESC, name
+       LIMIT 5`
+    )
+
+    const latest = await loadOrders('', [], 'LIMIT 5')
+    const totals = totalsResult.rows[0]
+    res.json({
+      // Library pg mengirim bigint sebagai teks, supaya angka sangat besar tidak berubah. Rupiah aman diubah ke Number.
+      revenue: Number(totals.revenue),
+      totalOrders: totals.total_orders,
+      needsAction: totals.needs_action,
+      bestSellers: bestResult.rows,
+      latestOrders: latest,
+    })
+  } catch (error) {
+    console.error('Gagal mengambil ringkasan admin:', error)
+    res.status(500).json({ message: 'Gagal memuat ringkasan.' })
   }
 })
 

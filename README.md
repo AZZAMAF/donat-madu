@@ -281,7 +281,8 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | PUT | `/api/addresses/:id` | Mengubah alamat. Hanya pemiliknya |
 | DELETE | `/api/addresses/:id` | Menghapus alamat. Kalau alamat utama yang dihapus, alamat paling lama menjadi penggantinya |
 | POST | `/api/addresses/:id/default` | Menjadikan satu alamat sebagai alamat utama |
-| GET | `/api/admin/orders` | Khusus admin: semua pesanan dari semua pembeli |
+| GET | `/api/admin/orders?status=&page=` | Khusus admin: 20 pesanan per halaman, terbaru di atas. `status` (opsional) berupa kode `menunggu`, `diproses`, `dikirim`, `selesai`, atau `dibatalkan`. Jawabannya juga berisi jumlah halaman dan jumlah pesanan per status |
+| GET | `/api/admin/summary` | Khusus admin: pendapatan, total pesanan, jumlah yang perlu diproses, 5 donat terlaris, dan 5 pesanan terbaru. Dihitung di database |
 | PATCH | `/api/admin/orders/:orderCode/status` | Khusus admin: mengganti status pesanan. Membatalkan pesanan yang belum dibayar ikut mematikan link bayarnya |
 | POST | `/api/admin/menu` | Khusus admin: menambah donat |
 | PUT | `/api/admin/menu/:id` | Khusus admin: mengubah donat |
@@ -318,7 +319,7 @@ Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersim
 - Pesanan online yang tidak dibayar dalam 24 jam sejak dibuat, atau yang pembayarannya gagal, otomatis dibatalkan. Batasnya diatur di `PAYMENT_DEADLINE_HOURS` (`server/config.js`). Pengecekannya berjalan saat server menyala, setiap 10 menit, dan saat daftar pesanan atau halaman bayar dibuka. Pesanan COD tidak ikut dibatalkan.
 - Pesanan online baru bisa diubah ke Diproses, Dikirim, atau Selesai setelah lunas. COD bisa langsung diproses.
 - "Pendapatan" di dashboard hanya menghitung pesanan online yang lunas dan COD yang sudah Selesai.
-- Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Hitungannya disimpan di memori server, jadi ulang dari nol saat server di-restart.
+- Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Dua angka terakhir bisa diubah lewat `ORDER_RATE_LIMIT` dan `WRITE_RATE_LIMIT` di `.env` (tes otomatis menaikkannya). Hitungannya disimpan di memori server, jadi ulang dari nol saat server di-restart.
 
 ## Halaman
 

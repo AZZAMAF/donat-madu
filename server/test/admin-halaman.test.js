@@ -1,0 +1,171 @@
+// Tes fitur: dashboard admin per halaman. Daftar pesanan diambil 20 per halaman dan disaring di server,
+// dan angka Ringkasan dihitung di database (GET /api/admin/summary).
+// Jalankan fitur ini saja dari folder project: scripts/cek.sh admin-halaman
+//
+// Database tes sudah berisi pesanan lain, jadi angka ringkasan dicek lewat selisih sebelum dan sesudah tes membuat pesanan.
+import assert from 'node:assert/strict'
+import { after, before, describe, test } from 'node:test'
+import { cleanup, createUser, pool, rememberMenuItem, request, startServer } from './helpers.js'
+
+let admin
+let buyer
+let productId
+const PRODUCT_NAME = 'Donat Ringkasan ' + Date.now()
+
+before(async () => {
+  await startServer()
+  admin = await createUser('Admin Halaman', 'admin')
+  buyer = await createUser('Pembeli Halaman')
+  const menu = await request('GET', '/api/menu')
+  const created = await request('POST', '/api/admin/menu', {
+    user: admin,
+    body: { name: PRODUCT_NAME, description: '', price: 10000, category: menu.body.categories[1], image: '/images/menu-1.jpg' },
+  })
+  productId = created.body.id
+  rememberMenuItem(productId)
+})
+
+after(cleanup)
+
+async function placeOrder(paymentMethod, quantity = 1) {
+  const result = await request('POST', '/api/orders', {
+    user: buyer,
+    body: { customerName: 'Pembeli', customerPhone: '0811', deliveryMethod: 'ambil', paymentMethod: paymentMethod, items: [{ id: productId, quantity: quantity }] },
+  })
+  assert.equal(result.status, 201, JSON.stringify(result.body))
+  return result.body.order
+}
+
+async function pay(orderCode) {
+  const payResult = await request('POST', `/api/orders/${orderCode}/pay`, { user: buyer })
+  const paymentId = payResult.body.paymentUrl.split('/').pop()
+  await request('POST', `/api/payments/${paymentId}/simulate`, { user: buyer, body: { result: 'paid' } })
+}
+
+const setStatus = (orderCode, status) =>
+  request('PATCH', `/api/admin/orders/${orderCode}/status`, { user: admin, body: { status: status } })
+
+const getPage = (query) => request('GET', '/api/admin/orders?' + query, { user: admin })
+const getSummary = async () => (await request('GET', '/api/admin/summary', { user: admin })).body
+
+describe('daftar pesanan per halaman', () => {
+  test('satu halaman berisi paling banyak 20 pesanan, terbaru di atas', async () => {
+    // Pastikan ada lebih dari satu halaman.
+    for (let i = 0; i < 21; i++) await placeOrder('cod')
+    const first = await getPage('page=1')
+    assert.equal(first.status, 200)
+    assert.equal(first.body.pageSize, 20)
+    assert.equal(first.body.orders.length, 20)
+    assert.ok(first.body.totalPages >= 2)
+
+    const times = first.body.orders.map((order) => new Date(order.created_at).getTime())
+    assert.deepEqual(times, [...times].sort((a, b) => b - a))
+
+    // Halaman 2 tidak mengulang pesanan dari halaman 1.
+    const second = await getPage('page=2')
+    const firstCodes = new Set(first.body.orders.map((order) => order.order_code))
+    assert.ok(second.body.orders.every((order) => !firstCodes.has(order.order_code)))
+  })
+
+  test('jumlah halaman sesuai jumlah pesanan', async () => {
+    const result = await getPage('page=1')
+    assert.equal(result.body.totalPages, Math.ceil(result.body.counts.semua / 20))
+  })
+
+  test('filter status hanya mengembalikan status itu, dan jumlah per status cocok dengan semua', async () => {
+    const order = await placeOrder('cod')
+    await setStatus(order.order_code, 'dikirim')
+    const result = await getPage('status=dikirim&page=1')
+    assert.equal(result.status, 200)
+    assert.ok(result.body.orders.length > 0)
+    assert.ok(result.body.orders.every((item) => item.fulfillment_status === 'dikirim'))
+
+    const counts = result.body.counts
+    const sum = counts.menunggu + counts.diproses + counts.dikirim + counts.selesai + counts.dibatalkan
+    assert.equal(sum, counts.semua)
+    assert.equal(result.body.totalPages, Math.max(1, Math.ceil(counts.dikirim / 20)))
+  })
+
+  test('status yang tidak dikenal ditolak, halaman yang aneh menjadi halaman 1', async () => {
+    assert.equal((await getPage('status=Dikirim')).status, 400)
+    for (const page of ['0', '-1', 'abc', '1.5', '']) {
+      const result = await getPage('page=' + page)
+      assert.equal(result.status, 200, page)
+      assert.equal(result.body.page, 1, page)
+    }
+  })
+
+  test('halaman di luar jumlah halaman mengembalikan daftar kosong, bukan error', async () => {
+    const result = await getPage('page=99999')
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.body.orders, [])
+  })
+})
+
+describe('ringkasan', () => {
+  test('pendapatan hanya bertambah dari pesanan lunas dan COD yang selesai', async () => {
+    const before = await getSummary()
+
+    // Masuk pendapatan: online lunas (10.000) dan COD selesai (20.000).
+    const paid = await placeOrder('qris')
+    await pay(paid.order_code)
+    const codDone = await placeOrder('cod', 2)
+    await setStatus(codDone.order_code, 'selesai')
+
+    // Tidak masuk: online belum dibayar, COD belum selesai, dan pesanan lunas yang dibatalkan admin.
+    await placeOrder('transfer')
+    await placeOrder('cod')
+    const refunded = await placeOrder('qris')
+    await pay(refunded.order_code)
+    await setStatus(refunded.order_code, 'dibatalkan')
+
+    const after = await getSummary()
+    assert.equal(after.revenue - before.revenue, 30000)
+    assert.equal(after.totalOrders - before.totalOrders, 5)
+  })
+
+  test('"perlu diproses" hanya menghitung COD baru dan pesanan online yang sudah lunas', async () => {
+    const before = await getSummary()
+    await placeOrder('cod')
+    const paid = await placeOrder('qris')
+    await pay(paid.order_code)
+    await placeOrder('transfer') // belum dibayar, admin belum boleh memprosesnya
+    const after = await getSummary()
+    assert.equal(after.needsAction - before.needsAction, 2)
+  })
+
+  test('donat terlaris dihitung dari pesanan yang masuk pendapatan', async () => {
+    // 3 pesanan COD selesai berisi 99 donat, jadi donat tes pasti ada di urutan teratas.
+    for (let i = 0; i < 3; i++) {
+      const order = await placeOrder('cod', 99)
+      await setStatus(order.order_code, 'selesai')
+    }
+    const summary = await getSummary()
+    assert.equal(summary.bestSellers[0].name, PRODUCT_NAME)
+    assert.ok(summary.bestSellers[0].quantity >= 297)
+    assert.ok(summary.bestSellers.length <= 5)
+  })
+
+  test('pesanan terbaru berisi 5 pesanan, yang paling baru di atas', async () => {
+    const newest = await placeOrder('cod')
+    const summary = await getSummary()
+    assert.equal(summary.latestOrders.length, 5)
+    assert.equal(summary.latestOrders[0].order_code, newest.order_code)
+  })
+
+  test('pendapatan besar tidak terpotong (lebih dari Rp 2,1 miliar)', async () => {
+    const order = await placeOrder('cod')
+    const before = await getSummary()
+    // Meniru pesanan sangat besar langsung lewat database, karena checkout membatasi 99 donat.
+    await pool.query("UPDATE orders SET total = 2000000000, fulfillment_status = 'selesai' WHERE order_code = $1", [order.order_code])
+    const other = await placeOrder('cod')
+    await pool.query("UPDATE orders SET total = 2000000000, fulfillment_status = 'selesai' WHERE order_code = $1", [other.order_code])
+    const after = await getSummary()
+    assert.equal(after.revenue - before.revenue, 4000000000)
+  })
+
+  test('pembeli tidak bisa membuka ringkasan', async () => {
+    const result = await request('GET', '/api/admin/summary', { user: buyer })
+    assert.equal(result.status, 403)
+  })
+})

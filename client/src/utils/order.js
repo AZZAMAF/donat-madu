@@ -122,14 +122,6 @@ export function getOrderStatusText(order) {
   return PAYMENT_STATUS_TEXT[order.paymentStatus] ?? order.status
 }
 
-// true kalau uang pesanan ini sudah diterima toko: pesanan online yang lunas, atau COD yang sudah selesai.
-// Pesanan yang dibatalkan admin tidak dihitung walaupun lunas, karena uangnya dikembalikan.
-export function isOrderEarned(order) {
-  if (order.status === 'Dibatalkan') return false
-  if (order.payment === 'cod') return order.status === 'Selesai'
-  return order.paymentStatus === 'paid'
-}
-
 // Pelanggan boleh membatalkan selama admin belum memproses pesanan dan pesanan belum dibayar.
 // Pesanan lunas tidak bisa dibatalkan sendiri, karena uangnya harus dikembalikan dulu oleh toko.
 export function canCancelOrder(order) {

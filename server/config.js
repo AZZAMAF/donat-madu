@@ -8,3 +8,12 @@ export const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:5173'
 // Batas waktu membayar pesanan online, dalam jam, dihitung sejak pesanan dibuat.
 // Lewat dari ini, pesanan otomatis kedaluwarsa dan dibatalkan (lihat expireOldOrders di server.js).
 export const PAYMENT_DEADLINE_HOURS = 24
+
+// Batas request per IP setiap 15 menit. Bisa diubah lewat .env, contohnya dinaikkan untuk tes otomatis
+// yang membuat banyak pesanan sekaligus. Kalau tidak diisi atau bukan angka, dipakai angka bawaan.
+function readLimit(name, fallback) {
+  const value = Number(process.env[name])
+  return Number.isInteger(value) && value > 0 ? value : fallback
+}
+export const ORDER_RATE_LIMIT = readLimit('ORDER_RATE_LIMIT', 20)
+export const WRITE_RATE_LIMIT = readLimit('WRITE_RATE_LIMIT', 200)
