@@ -1,4 +1,5 @@
 import { betterAuth } from 'better-auth'
+import { APIError } from 'better-auth/api'
 import pool from './db.js'
 
 // Tanpa secret sendiri, cookie login bisa dipalsukan. Jadi server lebih baik berhenti daripada jalan tanpa ini.
@@ -43,6 +44,31 @@ export const auth = betterAuth({
       // input: false artinya role tidak bisa dikirim lewat form atau request.
       // Tanpa ini, orang bisa mendaftar sambil mengirim role 'admin'.
       role: { type: 'string', required: false, defaultValue: 'customer', input: false },
+    },
+  },
+
+  databaseHooks: {
+    user: {
+      update: {
+        // Dijalankan sebelum data akun diubah, termasuk dari halaman Data Diri (POST /api/auth/update-user).
+        // Better Auth tidak mengecek panjang nama dan nomor HP, jadi dicek di sini.
+        // Hanya kolom yang ikut diubah yang ada di data, jadi kolom lain tidak dicek.
+        before: async (data, ctx) => {
+          if (data.name !== undefined) {
+            const name = String(data.name).trim()
+            if (name.length < 2 || name.length > 80) {
+              throw new APIError('BAD_REQUEST', { message: 'Nama harus 2 sampai 80 karakter.' })
+            }
+          }
+          if (data.phone !== undefined && !/^[0-9+\- ]{0,20}$/.test(String(data.phone))) {
+            throw new APIError('BAD_REQUEST', { message: 'Nomor HP hanya boleh berisi angka, maksimal 20 karakter.' })
+          }
+          // Foto profil belum dipakai. Ditolak dari form, supaya orang tidak memasang alamat gambar sembarangan.
+          if (ctx?.path === '/update-user' && data.image !== undefined) {
+            throw new APIError('BAD_REQUEST', { message: 'Foto profil belum bisa diubah.' })
+          }
+        },
+      },
     },
   },
 

@@ -585,6 +585,239 @@ app.post('/api/payments/:paymentId/simulate', async (req, res) => {
   }
 })
 
+// ---- ALAMAT TERSIMPAN ----
+// Semua alamat di bawah hanya untuk alamat milik akun yang sedang login.
+
+// Batas jumlah alamat per akun, supaya tabel tidak bisa diisi tanpa batas.
+const MAX_ADDRESSES = 10
+const ADDRESS_LABELS = ['Rumah', 'Kantor', 'Kos', 'Lainnya']
+
+// Penjaga untuk semua alamat /api/addresses/...: wajib login.
+// Akun yang login disimpan di req.user, supaya route di bawah tidak perlu membaca session lagi.
+async function requireLogin(req, res, next) {
+  try {
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu.' })
+    }
+    req.user = session.user
+    next()
+  } catch (error) {
+    console.error('Gagal membaca session:', error)
+    res.status(500).json({ message: 'Gagal memeriksa akun. Coba lagi.' })
+  }
+}
+
+// Semua alamat milik satu akun. Alamat utama paling atas.
+// "isDefault" memakai tanda kutip supaya nama kolom hasilnya tetap huruf besar-kecil seperti di frontend.
+async function listAddresses(userId) {
+  const result = await pool.query(
+    `SELECT id, label, recipient, phone, address, is_default AS "isDefault"
+     FROM addresses WHERE user_id = $1 ORDER BY is_default DESC, id`,
+    [userId]
+  )
+  return result.rows
+}
+
+// Mengecek isi form alamat. Hasilnya { address } kalau benar, atau { message } kalau ada yang salah.
+function readAddressInput(body) {
+  const input = body || {}
+  const label = input.label
+  const recipient = String(input.recipient || '').trim()
+  const phone = String(input.phone || '').trim()
+  const address = String(input.address || '').trim()
+
+  if (!ADDRESS_LABELS.includes(label)) {
+    return { message: 'Label alamat tidak valid.' }
+  }
+  if (recipient.length < 2 || recipient.length > 80) {
+    return { message: 'Nama penerima harus 2 sampai 80 karakter.' }
+  }
+  if (!/^[0-9+\- ]{0,20}$/.test(phone)) {
+    return { message: 'Nomor HP hanya boleh berisi angka, maksimal 20 karakter.' }
+  }
+  if (address.length < 10 || address.length > 300) {
+    return { message: 'Alamat harus 10 sampai 300 karakter.' }
+  }
+  return { address: { label, recipient, phone, address, isDefault: input.isDefault === true } }
+}
+
+// Menjalankan beberapa query alamat dalam satu transaksi.
+// Baris akun dikunci dulu (FOR UPDATE), supaya dua request bersamaan dari akun yang sama
+// berjalan bergantian dan aturan "satu alamat utama" tidak bisa dilanggar.
+// work(client) mengembalikan pesan error (teks) kalau ada yang salah, atau tidak mengembalikan apa-apa kalau berhasil.
+async function changeAddresses(userId, work) {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query('SELECT id FROM "user" WHERE id = $1 FOR UPDATE', [userId])
+    const errorMessage = await work(client)
+    if (errorMessage) {
+      await client.query('ROLLBACK')
+      return errorMessage
+    }
+    await client.query('COMMIT')
+    return null
+  } catch (error) {
+    await client.query('ROLLBACK').catch((rollbackError) => console.error('Gagal ROLLBACK:', rollbackError))
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+app.use('/api/addresses', requireLogin)
+
+// Id alamat di alamat URL harus angka. Tanpa ini, /api/addresses/abc membuat query error (500).
+app.use('/api/addresses/:id', (req, res, next) => {
+  if (!/^\d+$/.test(req.params.id)) {
+    return res.status(404).json({ message: 'Alamat tidak ditemukan.' })
+  }
+  next()
+})
+
+// GET /api/addresses: semua alamat milik akun ini.
+app.get('/api/addresses', async (req, res) => {
+  try {
+    res.json({ addresses: await listAddresses(req.user.id) })
+  } catch (error) {
+    console.error('Gagal mengambil alamat:', error)
+    res.status(500).json({ message: 'Gagal memuat alamat.' })
+  }
+})
+
+// POST /api/addresses: menambah alamat. Alamat pertama otomatis menjadi alamat utama.
+app.post('/api/addresses', async (req, res) => {
+  const input = readAddressInput(req.body)
+  if (input.message) {
+    return res.status(400).json({ message: input.message })
+  }
+  const address = input.address
+  const userId = req.user.id
+
+  try {
+    const errorMessage = await changeAddresses(userId, async (client) => {
+      const countResult = await client.query('SELECT count(*)::int AS total FROM addresses WHERE user_id = $1', [userId])
+      const total = countResult.rows[0].total
+      if (total >= MAX_ADDRESSES) {
+        return 'Maksimal ' + MAX_ADDRESSES + ' alamat. Hapus alamat lama dulu.'
+      }
+      const makeDefault = address.isDefault || total === 0
+      // Alamat utama lama dilepas dulu, karena hanya boleh ada satu.
+      if (makeDefault) {
+        await client.query('UPDATE addresses SET is_default = false WHERE user_id = $1', [userId])
+      }
+      await client.query(
+        `INSERT INTO addresses (user_id, label, recipient, phone, address, is_default)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [userId, address.label, address.recipient, address.phone, address.address, makeDefault]
+      )
+    })
+    if (errorMessage) {
+      return res.status(400).json({ message: errorMessage })
+    }
+    res.status(201).json({ addresses: await listAddresses(userId) })
+  } catch (error) {
+    console.error('Gagal menambah alamat:', error)
+    res.status(500).json({ message: 'Alamat gagal disimpan. Coba lagi.' })
+  }
+})
+
+// PUT /api/addresses/:id: mengubah alamat. Hanya alamat milik akun ini.
+app.put('/api/addresses/:id', async (req, res) => {
+  const input = readAddressInput(req.body)
+  if (input.message) {
+    return res.status(400).json({ message: input.message })
+  }
+  const address = input.address
+  const userId = req.user.id
+
+  try {
+    const errorMessage = await changeAddresses(userId, async (client) => {
+      // user_id ikut dicek, jadi alamat milik orang lain dianggap tidak ada.
+      const oldResult = await client.query('SELECT is_default FROM addresses WHERE id = $1 AND user_id = $2', [req.params.id, userId])
+      const oldAddress = oldResult.rows[0]
+      if (!oldAddress) {
+        return 'Alamat tidak ditemukan.'
+      }
+      // Alamat utama tetap utama walaupun centangnya dihapus, supaya akun selalu punya satu alamat utama.
+      // Untuk mengganti alamat utama, pilih "Jadikan utama" di alamat lain.
+      const makeDefault = address.isDefault || oldAddress.is_default
+      if (makeDefault) {
+        await client.query('UPDATE addresses SET is_default = false WHERE user_id = $1 AND id <> $2', [userId, req.params.id])
+      }
+      await client.query(
+        `UPDATE addresses SET label = $1, recipient = $2, phone = $3, address = $4, is_default = $5
+         WHERE id = $6 AND user_id = $7`,
+        [address.label, address.recipient, address.phone, address.address, makeDefault, req.params.id, userId]
+      )
+    })
+    if (errorMessage) {
+      return res.status(404).json({ message: errorMessage })
+    }
+    res.json({ addresses: await listAddresses(userId) })
+  } catch (error) {
+    console.error('Gagal mengubah alamat:', error)
+    res.status(500).json({ message: 'Alamat gagal disimpan. Coba lagi.' })
+  }
+})
+
+// POST /api/addresses/:id/default: menjadikan satu alamat sebagai alamat utama.
+app.post('/api/addresses/:id/default', async (req, res) => {
+  const userId = req.user.id
+  try {
+    const errorMessage = await changeAddresses(userId, async (client) => {
+      const found = await client.query('SELECT id FROM addresses WHERE id = $1 AND user_id = $2', [req.params.id, userId])
+      if (found.rowCount === 0) {
+        return 'Alamat tidak ditemukan.'
+      }
+      // Dua query terpisah: alamat utama lama dilepas dulu, baru alamat pilihan dijadikan utama.
+      // Kalau digabung jadi satu UPDATE, PostgreSQL mengecek aturan "satu alamat utama" per baris
+      // dan bisa menolak karena sesaat ada dua alamat utama.
+      await client.query('UPDATE addresses SET is_default = false WHERE user_id = $1', [userId])
+      await client.query('UPDATE addresses SET is_default = true WHERE id = $1 AND user_id = $2', [req.params.id, userId])
+    })
+    if (errorMessage) {
+      return res.status(404).json({ message: errorMessage })
+    }
+    res.json({ addresses: await listAddresses(userId) })
+  } catch (error) {
+    console.error('Gagal mengganti alamat utama:', error)
+    res.status(500).json({ message: 'Alamat utama gagal diganti. Coba lagi.' })
+  }
+})
+
+// DELETE /api/addresses/:id: menghapus alamat. Kalau alamat utama yang dihapus,
+// alamat paling lama yang tersisa menjadi alamat utama.
+app.delete('/api/addresses/:id', async (req, res) => {
+  const userId = req.user.id
+  try {
+    const errorMessage = await changeAddresses(userId, async (client) => {
+      const deleted = await client.query(
+        'DELETE FROM addresses WHERE id = $1 AND user_id = $2 RETURNING is_default',
+        [req.params.id, userId]
+      )
+      if (deleted.rowCount === 0) {
+        return 'Alamat tidak ditemukan.'
+      }
+      if (deleted.rows[0].is_default) {
+        await client.query(
+          `UPDATE addresses SET is_default = true
+           WHERE id = (SELECT id FROM addresses WHERE user_id = $1 ORDER BY id LIMIT 1)`,
+          [userId]
+        )
+      }
+    })
+    if (errorMessage) {
+      return res.status(404).json({ message: errorMessage })
+    }
+    res.json({ addresses: await listAddresses(userId) })
+  } catch (error) {
+    console.error('Gagal menghapus alamat:', error)
+    res.status(500).json({ message: 'Alamat gagal dihapus. Coba lagi.' })
+  }
+})
+
 // ---- KHUSUS ADMIN ----
 // Semua alamat di bawah melewati requireAdmin dulu, jadi pembeli biasa mendapat 403.
 app.use('/api/admin', requireAdmin)
