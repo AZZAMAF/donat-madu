@@ -169,3 +169,137 @@ describe('ringkasan', () => {
     assert.equal(result.status, 403)
   })
 })
+
+// Pesanan dengan nama pembeli sendiri, supaya mudah dicari.
+async function placeNamedOrder(customerName, paymentMethod = 'cod', quantity = 1) {
+  const result = await request('POST', '/api/orders', {
+    user: buyer,
+    body: { customerName: customerName, customerPhone: '0811', deliveryMethod: 'ambil', paymentMethod: paymentMethod, items: [{ id: productId, quantity: quantity }] },
+  })
+  assert.equal(result.status, 201, JSON.stringify(result.body))
+  return result.body.order
+}
+
+// Menggeser waktu pesanan ke belakang, untuk tes rentang waktu.
+const makeOlder = (orderCode, days) =>
+  pool.query("UPDATE orders SET created_at = now() - make_interval(days => $2) WHERE order_code = $1", [orderCode, days])
+
+describe('pencarian pesanan', () => {
+  const NAME = 'Cari' + Date.now()
+
+  test('mencari nama pembeli, nomor pesanan, dan email akun', async () => {
+    const first = await placeNamedOrder(NAME + ' Satu')
+    await placeNamedOrder(NAME + ' Dua')
+
+    const byName = await getPage('q=' + NAME.toLowerCase())
+    assert.equal(byName.status, 200)
+    assert.equal(byName.body.orders.length, 2)
+    assert.equal(byName.body.counts.semua, 2)
+    assert.equal(byName.body.totalPages, 1)
+
+    const byCode = await getPage('q=' + first.order_code.slice(3))
+    assert.deepEqual(byCode.body.orders.map((order) => order.order_code), [first.order_code])
+
+    const byEmail = await getPage('q=' + encodeURIComponent(buyer.email))
+    assert.ok(byEmail.body.orders.every((order) => order.user_email === buyer.email))
+    assert.ok(byEmail.body.orders.length >= 2)
+  })
+
+  test('pencarian digabung dengan filter status', async () => {
+    const order = await placeNamedOrder(NAME + ' Kirim')
+    await setStatus(order.order_code, 'dikirim')
+    const result = await getPage('q=' + NAME + '&status=dikirim')
+    assert.deepEqual(result.body.orders.map((item) => item.order_code), [order.order_code])
+    assert.equal(result.body.counts.dikirim, 1)
+    assert.equal(result.body.counts.menunggu, 2)
+  })
+
+  test('% dan _ dicari sebagai huruf biasa, bukan wildcard', async () => {
+    const percent = await getPage('q=' + encodeURIComponent(NAME + '%'))
+    assert.equal(percent.body.counts.semua, 0)
+    const underscore = await getPage('q=' + encodeURIComponent('Cari_'))
+    assert.ok(underscore.body.orders.every((order) => order.customer_name.includes('Cari_')))
+  })
+
+  test('pencarian yang tidak cocok mengembalikan daftar kosong', async () => {
+    const result = await getPage('q=tidak-ada-yang-cocok-' + Date.now())
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.body.orders, [])
+    assert.equal(result.body.totalPages, 1)
+  })
+})
+
+describe('filter perlu diproses', () => {
+  test('hanya berisi COD baru dan pesanan online yang sudah lunas', async () => {
+    const NAME = 'Proses' + Date.now()
+    const cod = await placeNamedOrder(NAME)
+    const paid = await placeNamedOrder(NAME, 'qris')
+    await pay(paid.order_code)
+    await placeNamedOrder(NAME, 'transfer') // belum dibayar
+
+    const result = await getPage('q=' + NAME + '&status=perlu-diproses')
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.body.orders.map((order) => order.order_code).sort(), [cod.order_code, paid.order_code].sort())
+    assert.equal(result.body.counts['perlu-diproses'], 2)
+    assert.equal(result.body.counts.menunggu, 3)
+  })
+})
+
+describe('ringkasan per rentang waktu', () => {
+  test('rentang yang tidak dikenal ditolak', async () => {
+    const result = await request('GET', '/api/admin/summary?range=kemarin', { user: admin })
+    assert.equal(result.status, 400)
+  })
+
+  test('pesanan 10 hari lalu masuk 30 hari, tidak masuk 7 hari dan hari ini', async () => {
+    const summary = async (range) => (await request('GET', '/api/admin/summary?range=' + range, { user: admin })).body
+    const before = { today: await summary('hari-ini'), week: await summary('7-hari'), month: await summary('30-hari') }
+
+    const old = await placeOrder('cod')
+    await setStatus(old.order_code, 'selesai')
+    await makeOlder(old.order_code, 10)
+
+    const after = { today: await summary('hari-ini'), week: await summary('7-hari'), month: await summary('30-hari') }
+    assert.equal(after.month.revenue - before.month.revenue, 10000)
+    assert.equal(after.month.totalOrders - before.month.totalOrders, 1)
+    assert.equal(after.week.revenue - before.week.revenue, 0)
+    assert.equal(after.today.totalOrders - before.today.totalOrders, 0)
+    // "Perlu diproses" tidak ikut rentang waktu.
+    assert.equal(after.today.needsAction, after.month.needsAction)
+  })
+})
+
+describe('donat terlaris per produk', () => {
+  test('produk yang namanya diganti tetap satu baris dengan nama terbaru', async () => {
+    const menu = await request('GET', '/api/menu')
+    const created = await request('POST', '/api/admin/menu', {
+      user: admin,
+      body: { name: 'Donat Lama ' + Date.now(), description: '', price: 5000, category: menu.body.categories[1], image: '/images/menu-1.jpg' },
+    })
+    const id = created.body.id
+    rememberMenuItem(id)
+    const order = async () => {
+      const result = await request('POST', '/api/orders', {
+        user: buyer,
+        body: { customerName: 'Pembeli', customerPhone: '0811', deliveryMethod: 'ambil', paymentMethod: 'cod', items: [{ id: id, quantity: 99 }] },
+      })
+      await setStatus(result.body.order.order_code, 'selesai')
+    }
+    // 4 x 99 donat, jadi produk ini pasti paling laris, di atas donat tes lain (3 x 99).
+    await order()
+    await order()
+    const newName = 'Donat Baru ' + Date.now()
+    const renamed = await request('PUT', `/api/admin/menu/${id}`, {
+      user: admin,
+      body: { name: newName, description: '', price: 5000, category: menu.body.categories[1], image: '/images/menu-1.jpg' },
+    })
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body))
+    await order()
+    await order()
+
+    const summary = await getSummary()
+    assert.equal(summary.bestSellers[0].name, newName)
+    assert.equal(summary.bestSellers[0].quantity, 396)
+    assert.ok(summary.bestSellers.every((item) => !item.name.startsWith('Donat Lama ')))
+  })
+})

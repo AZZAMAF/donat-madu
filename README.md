@@ -281,8 +281,8 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | PUT | `/api/addresses/:id` | Mengubah alamat. Hanya pemiliknya |
 | DELETE | `/api/addresses/:id` | Menghapus alamat. Kalau alamat utama yang dihapus, alamat paling lama menjadi penggantinya |
 | POST | `/api/addresses/:id/default` | Menjadikan satu alamat sebagai alamat utama |
-| GET | `/api/admin/orders?status=&page=` | Khusus admin: 20 pesanan per halaman, terbaru di atas. `status` (opsional) berupa kode `menunggu`, `diproses`, `dikirim`, `selesai`, atau `dibatalkan`. Jawabannya juga berisi jumlah halaman dan jumlah pesanan per status |
-| GET | `/api/admin/summary` | Khusus admin: pendapatan, total pesanan, jumlah yang perlu diproses, 5 donat terlaris, dan 5 pesanan terbaru. Dihitung di database |
+| GET | `/api/admin/orders?status=&q=&page=` | Khusus admin: 20 pesanan per halaman, terbaru di atas. `status` (opsional) berupa `menunggu`, `diproses`, `dikirim`, `selesai`, `dibatalkan`, atau `perlu-diproses` (COD baru dan pesanan online yang sudah lunas). `q` (opsional) mencari nomor pesanan, nama pembeli, nomor HP, dan email akun. Jawabannya juga berisi jumlah halaman dan jumlah pesanan per status sesuai pencarian |
+| GET | `/api/admin/summary?range=` | Khusus admin: pendapatan, total pesanan, dan 5 donat terlaris dalam rentang `hari-ini`, `7-hari`, `30-hari`, atau `semua` (bawaan, jam Jakarta). Ditambah jumlah pesanan yang perlu diproses dan 5 pesanan terbaru, yang tidak ikut rentang waktu. Donat terlaris dihitung per produk, jadi produk yang diganti namanya tetap satu baris |
 | PATCH | `/api/admin/orders/:orderCode/status` | Khusus admin: mengganti status pesanan. Membatalkan pesanan yang belum dibayar ikut mematikan link bayarnya |
 | POST | `/api/admin/menu` | Khusus admin: menambah donat |
 | PUT | `/api/admin/menu/:id` | Khusus admin: mengubah donat |

@@ -117,27 +117,37 @@ function LoadError({ message }) {
   return <p role="alert" className="rounded-[12px] bg-accent-red/10 px-4 py-3 text-sm text-accent-red">{message}</p>
 }
 
+// Pilihan rentang waktu di tab Ringkasan. code dikirim ke server, label tampil di tombol.
+const SUMMARY_RANGES = [
+  { code: 'hari-ini', label: 'Hari ini' },
+  { code: '7-hari', label: '7 hari' },
+  { code: '30-hari', label: '30 hari' },
+  { code: 'semua', label: 'Semua' },
+]
+
 // Tab Ringkasan. Semua angka dihitung server (GET /api/admin/summary), bukan dari daftar pesanan di browser.
 function Overview({ onGoTo, reloadKey }) {
   const { products, loadAdminSummary } = useShop()
+  // Rentang waktu yang dipilih, berupa code dari SUMMARY_RANGES.
+  const [range, setRange] = useState('semua')
   // Data ringkasan dari server. null selama belum datang.
   const [summary, setSummary] = useState(null)
   // Pesan error kalau ringkasan gagal diambil. '' artinya tidak ada.
   const [error, setError] = useState('')
 
-  // Kapan jalan: saat tab dibuka, lalu setiap kali tombol "Muat ulang" ditekan (reloadKey berubah).
+  // Kapan jalan: saat tab dibuka, setiap kali rentang waktu diganti, dan setiap kali tombol "Muat ulang" ditekan.
   // ignore mencegah jawaban lama menimpa jawaban baru kalau tombol ditekan berkali-kali.
   useEffect(() => {
     let ignore = false
     const load = async () => {
-      const result = await loadAdminSummary()
+      const result = await loadAdminSummary(range)
       if (ignore) return
       if (result.ok) setSummary(result.data)
       setError(result.ok ? '' : result.message)
     }
     load()
     return () => { ignore = true }
-  }, [reloadKey, loadAdminSummary])
+  }, [range, reloadKey, loadAdminSummary])
 
   if (error) return <LoadError message={error} />
   if (!summary) return <p className="text-neutral-dark/60">Memuat ringkasan...</p>
@@ -148,6 +158,12 @@ function Overview({ onGoTo, reloadKey }) {
 
   return (
     <div className="flex flex-col gap-6">
+      {/* Rentang waktu hanya mengatur pendapatan, total pesanan, dan donat terlaris. */}
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Rentang waktu">
+        {SUMMARY_RANGES.map((item) => (
+          <FilterButton key={item.code} active={range === item.code} onClick={() => setRange(item.code)}>{item.label}</FilterButton>
+        ))}
+      </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="Pendapatan" value={formatRupiah(summary.revenue)} icon="chart" />
         <StatCard label="Total pesanan" value={summary.totalOrders} icon="bag" />
@@ -328,11 +344,34 @@ function ProductManager() {
   )
 }
 
-// Tab Pesanan. Pesanan diambil per halaman (20 pesanan) dan disaring di server.
+// Tombol filter berbentuk pil, dipakai di tab Ringkasan dan tab Pesanan.
+function FilterButton({ active, onClick, children }) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={active} className={`rounded-full px-4 py-2 text-xs font-semibold transition ${active ? 'bg-neutral-dark text-white' : 'bg-white text-neutral-dark hover:bg-white/70'}`}>
+      {children}
+    </button>
+  )
+}
+
+// Filter di tab Pesanan. code dikirim ke server ('' untuk semua). "Perlu diproses" hanya berisi
+// COD baru dan pesanan online yang sudah lunas, berbeda dari "Menunggu Konfirmasi" yang juga berisi
+// pesanan online yang belum dibayar.
+const ORDER_FILTERS = [
+  { code: '', label: 'Semua' },
+  { code: 'perlu-diproses', label: 'Perlu diproses' },
+  ...ORDER_STATUSES.map((text) => ({ code: getFulfillmentCode(text), label: text })),
+]
+
+// Tab Pesanan. Pesanan diambil per halaman (20 pesanan), lalu disaring dan dicari di server.
 function OrderManager({ reloadKey }) {
   const { loadAdminOrders, updateOrderStatus, showToast } = useShop()
-  // Filter status pesanan yang sedang dipilih, berupa tulisan di layar ('Semua' atau salah satu ORDER_STATUSES).
-  const [filter, setFilter] = useState('Semua')
+  // Filter yang sedang dipilih, berupa code dari ORDER_FILTERS.
+  const [filter, setFilter] = useState('')
+  // Isi kotak pencarian, berubah setiap kali admin mengetik.
+  const [searchText, setSearchText] = useState('')
+  // Pencarian yang dikirim ke server. Diisi 300 ms setelah admin berhenti mengetik,
+  // supaya server tidak ditanya di setiap huruf.
+  const [search, setSearch] = useState('')
   // Halaman yang sedang dibuka, mulai dari 1.
   const [page, setPage] = useState(1)
   // Jawaban server untuk halaman ini: { orders, page, totalPages, counts }. null selama belum datang.
@@ -346,13 +385,22 @@ function OrderManager({ reloadKey }) {
   // Nomor pesanan yang statusnya sedang disimpan. null artinya tidak ada.
   const [savingId, setSavingId] = useState(null)
 
-  // Kapan jalan: saat tab dibuka, dan setiap kali filter, halaman, refreshKey, atau reloadKey berubah.
+  // Kapan jalan: setiap kali isi kotak pencarian berubah. Timer lama dibatalkan kalau admin masih mengetik.
+  // Pencarian baru selalu kembali ke halaman 1.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchText.trim())
+      setPage(1)
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [searchText])
+
+  // Kapan jalan: saat tab dibuka, dan setiap kali filter, pencarian, halaman, refreshKey, atau reloadKey berubah.
   // ignore mencegah jawaban halaman lama menimpa halaman baru kalau admin cepat berpindah halaman.
   useEffect(() => {
     let ignore = false
     const load = async () => {
-      const status = filter === 'Semua' ? '' : getFulfillmentCode(filter)
-      const response = await loadAdminOrders(status, page)
+      const response = await loadAdminOrders(filter, search, page)
       if (ignore) return
       // Halaman bisa jadi kosong kalau pesanan terakhirnya baru pindah status. Pindah ke halaman terakhir yang ada.
       if (response.ok && response.data.page > response.data.totalPages) {
@@ -364,7 +412,7 @@ function OrderManager({ reloadKey }) {
     }
     load()
     return () => { ignore = true }
-  }, [filter, page, refreshKey, reloadKey, loadAdminOrders])
+  }, [filter, search, page, refreshKey, reloadKey, loadAdminOrders])
 
   // Pindah halaman lewat tombol di bawah daftar, lalu kembali ke atas supaya pesanan pertama langsung terlihat.
   const goToPage = (number) => {
@@ -388,25 +436,39 @@ function OrderManager({ reloadKey }) {
     if (response.ok) setRefreshKey((key) => key + 1)
   }
 
-  if (error) return <LoadError message={error} />
-  if (!result) return <p className="text-neutral-dark/60">Memuat pesanan...</p>
+  // Kotak pencarian selalu tampil, juga saat memuat atau error, supaya teks yang sedang diketik tidak hilang.
+  const searchBox = (
+    <input
+      type="search"
+      value={searchText}
+      onChange={(event) => setSearchText(event.target.value)}
+      maxLength={100}
+      placeholder="Cari nomor pesanan, nama, HP, atau email"
+      aria-label="Cari pesanan"
+      className="w-full rounded-full border border-neutral-dark/20 bg-white px-5 py-2.5 text-sm text-neutral-dark outline-none focus:border-primary sm:max-w-md"
+    />
+  )
+
+  if (error) return <div className="flex flex-col gap-5">{searchBox}<LoadError message={error} /></div>
+  if (!result) return <div className="flex flex-col gap-5">{searchBox}<p className="text-neutral-dark/60">Memuat pesanan...</p></div>
 
   const shown = result.orders
-  // Jumlah per status dari server. Kuncinya kode database, jadi tulisan di tombol diubah dulu ke kode.
-  const countFor = (status) => (status === 'Semua' ? result.counts.semua : result.counts[getFulfillmentCode(status)])
+  // Jumlah per filter dari server, sesuai pencarian. Kunci 'semua' untuk filter Semua.
+  const countFor = (code) => result.counts[code === '' ? 'semua' : code] ?? 0
 
   return (
     <div className="flex flex-col gap-5">
+      {searchBox}
       <div className="flex flex-wrap gap-2">
-        {['Semua', ...ORDER_STATUSES].map((s) => (
-          <button key={s} type="button" onClick={() => chooseFilter(s)} aria-pressed={filter === s} className={`rounded-full px-4 py-2 text-xs font-semibold transition ${filter === s ? 'bg-neutral-dark text-white' : 'bg-white text-neutral-dark hover:bg-white/70'}`}>
-            {s} ({countFor(s)})
-          </button>
+        {ORDER_FILTERS.map((item) => (
+          <FilterButton key={item.code} active={filter === item.code} onClick={() => chooseFilter(item.code)}>
+            {item.label} ({countFor(item.code)})
+          </FilterButton>
         ))}
       </div>
 
       {shown.length === 0 ? (
-        <p className="rounded-[20px] border border-neutral-dark/10 bg-[#FFFDF8] p-10 text-center text-neutral-dark/60">Tidak ada pesanan.</p>
+        <p className="rounded-[20px] border border-neutral-dark/10 bg-[#FFFDF8] p-10 text-center text-neutral-dark/60">{search ? `Tidak ada pesanan yang cocok dengan "${search}".` : 'Tidak ada pesanan.'}</p>
       ) : (
         <ul className="flex flex-col gap-3">
           {shown.map((o) => (

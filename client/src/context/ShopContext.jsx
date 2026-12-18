@@ -434,19 +434,22 @@ export function ShopProvider({ children }) {
     }
   }, [])
 
-  // Satu halaman pesanan. status berupa kode database ('' untuk semua), page mulai dari 1.
+  // Satu halaman pesanan. status berupa kode database atau 'perlu-diproses' ('' untuk semua),
+  // search teks pencarian ('' kalau tidak mencari), page mulai dari 1.
   // Hasil data: { orders, page, totalPages, counts }.
-  const loadAdminOrders = useCallback(async (status, page) => {
+  const loadAdminOrders = useCallback(async (status, search, page) => {
     const query = new URLSearchParams({ page: String(page) })
     if (status) query.set('status', status)
+    if (search) query.set('q', search)
     const result = await adminGet('/orders?' + query.toString())
     if (!result.ok) return result
     return { ok: true, data: { ...result.data, orders: result.data.orders.map(toClientOrder) } }
   }, [adminGet])
 
-  // Angka untuk tab Ringkasan. Hasil data: { revenue, totalOrders, needsAction, bestSellers, latestOrders }.
-  const loadAdminSummary = useCallback(async () => {
-    const result = await adminGet('/summary')
+  // Angka untuk tab Ringkasan. range: 'hari-ini', '7-hari', '30-hari', atau 'semua'.
+  // Hasil data: { revenue, totalOrders, needsAction, bestSellers, latestOrders }.
+  const loadAdminSummary = useCallback(async (range) => {
+    const result = await adminGet('/summary?range=' + range)
     if (!result.ok) return result
     return { ok: true, data: { ...result.data, latestOrders: result.data.latestOrders.map(toClientOrder) } }
   }, [adminGet])

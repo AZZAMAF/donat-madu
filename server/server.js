@@ -163,12 +163,13 @@ const FULFILLMENT_STATUSES = ['menunggu', 'diproses', 'dikirim', 'selesai', 'dib
 // whereSql dan params dipakai untuk menyaring, contoh: ('WHERE orders.user_id = $1', [5]).
 // whereSql selalu ditulis di kode ini sendiri, bukan dari input pengunjung, jadi aman dari SQL injection.
 // pageSql opsional untuk membatasi jumlah baris, contoh: 'LIMIT 20 OFFSET 40'. Angkanya juga dari kode sendiri.
-async function loadOrders(whereSql, params, pageSql = '') {
+// db opsional: client dari pool.connect(), supaya query ini ikut transaksi yang sedang berjalan.
+async function loadOrders(whereSql, params, pageSql = '', db = pool) {
   // json_agg menggabungkan semua baris order_items satu pesanan menjadi satu daftar,
   // supaya tidak perlu satu query lagi untuk setiap pesanan.
   // Gambar diambil dari menu_items lewat JOIN. Produk yang sudah dihapus admin tetap punya gambar,
   // karena barisnya hanya ditandai is_active = false.
-  const result = await pool.query(
+  const result = await db.query(
     `SELECT orders.*, "user".email AS user_email,
             json_agg(
               json_build_object(
@@ -963,37 +964,83 @@ const EARNED_ORDER_SQL = `orders.fulfillment_status <> 'dibatalkan' AND (
 const NEEDS_ACTION_SQL = `orders.fulfillment_status = 'menunggu' AND (
   orders.payment_method = 'cod' OR orders.status = 'paid')`
 
-// GET /api/admin/orders?status=menunggu&page=2: satu halaman pesanan untuk tab Pesanan.
-// status boleh kosong (semua pesanan). Jawabannya juga berisi jumlah pesanan per status untuk tombol filter.
+// Filter tambahan di tab Pesanan selain kode status: pesanan yang bisa langsung diproses admin.
+const NEEDS_ACTION_FILTER = 'perlu-diproses'
+
+// Mengubah teks pencarian menjadi pola ILIKE. \, % dan _ diberi garis miring terbalik di depannya,
+// supaya dicari sebagai huruf biasa, bukan sebagai wildcard.
+function toSearchPattern(text) {
+  return '%' + text.replace(/[\\%_]/g, (char) => '\\' + char) + '%'
+}
+
+// GET /api/admin/orders?status=menunggu&q=budi&page=2: satu halaman pesanan untuk tab Pesanan.
+// status boleh kosong (semua pesanan), salah satu kode status, atau 'perlu-diproses'.
+// q (opsional) mencari di nomor pesanan, nama pembeli, nomor HP, dan email akun.
+// Jawabannya juga berisi jumlah pesanan per status untuk tombol filter, sesuai pencarian q.
 app.get('/api/admin/orders', async (req, res) => {
-  const status = req.query.status || ''
-  if (status !== '' && !FULFILLMENT_STATUSES.includes(status)) {
+  const status = typeof req.query.status === 'string' ? req.query.status : ''
+  if (status !== '' && status !== NEEDS_ACTION_FILTER && !FULFILLMENT_STATUSES.includes(status)) {
     return res.status(400).json({ message: 'Status tidak valid.' })
   }
+  const search = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : ''
   // Halaman yang bukan angka bulat positif dianggap halaman 1.
   const page = /^[1-9]\d{0,5}$/.test(String(req.query.page || '')) ? Number(req.query.page) : 1
 
+  // Syarat pencarian dipakai bersama oleh daftar pesanan dan jumlah per status.
+  const searchParams = []
+  let searchSql = 'TRUE'
+  if (search !== '') {
+    searchParams.push(toSearchPattern(search))
+    searchSql = `(orders.order_code ILIKE $1 OR orders.customer_name ILIKE $1
+                  OR orders.customer_phone ILIKE $1 OR "user".email ILIKE $1)`
+  }
+
+  let statusSql = 'TRUE'
+  const listParams = [...searchParams]
+  if (status === NEEDS_ACTION_FILTER) {
+    statusSql = NEEDS_ACTION_SQL
+  } else if (status !== '') {
+    listParams.push(status)
+    statusSql = `orders.fulfillment_status = $${listParams.length}`
+  }
+
   try {
     await tryExpireOldOrders()
+  } catch (error) {
+    // tryExpireOldOrders sudah menangkap error-nya sendiri. Ini hanya jaga-jaga.
+    console.error('Gagal membersihkan pesanan kedaluwarsa:', error)
+  }
 
-    let whereSql = ''
-    const params = []
-    if (status !== '') {
-      whereSql = 'WHERE orders.fulfillment_status = $1'
-      params.push(status)
-    }
+  // Daftar dan jumlah dibaca dalam satu transaksi REPEATABLE READ, jadi keduanya melihat data yang sama
+  // walaupun ada pesanan baru masuk di antara dua query.
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+
     const offset = (page - 1) * ADMIN_PAGE_SIZE
-    const orders = await loadOrders(whereSql, params, `LIMIT ${ADMIN_PAGE_SIZE} OFFSET ${offset}`)
+    const orders = await loadOrders(
+      `WHERE ${searchSql} AND ${statusSql}`, listParams, `LIMIT ${ADMIN_PAGE_SIZE} OFFSET ${offset}`, client
+    )
 
     // Jumlah per status, untuk angka di tombol filter dan untuk menghitung jumlah halaman.
-    const countResult = await pool.query('SELECT fulfillment_status, count(*)::int AS total FROM orders GROUP BY fulfillment_status')
-    const counts = { semua: 0 }
+    const countResult = await client.query(
+      `SELECT orders.fulfillment_status, count(*)::int AS total,
+              (count(*) FILTER (WHERE ${NEEDS_ACTION_SQL}))::int AS needs_action
+       FROM orders LEFT JOIN "user" ON "user".id = orders.user_id
+       WHERE ${searchSql}
+       GROUP BY orders.fulfillment_status`,
+      searchParams
+    )
+    await client.query('COMMIT')
+
+    const counts = { semua: 0, [NEEDS_ACTION_FILTER]: 0 }
     for (const code of FULFILLMENT_STATUSES) {
       counts[code] = 0
     }
     for (const row of countResult.rows) {
       counts[row.fulfillment_status] = row.total
       counts.semua = counts.semua + row.total
+      counts[NEEDS_ACTION_FILTER] = counts[NEEDS_ACTION_FILTER] + row.needs_action
     }
 
     const total = status === '' ? counts.semua : counts[status]
@@ -1005,33 +1052,55 @@ app.get('/api/admin/orders', async (req, res) => {
       counts: counts,
     })
   } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
     console.error('Gagal mengambil pesanan admin:', error)
     res.status(500).json({ message: 'Gagal memuat pesanan.' })
+  } finally {
+    client.release()
   }
 })
 
-// GET /api/admin/summary: angka untuk tab Ringkasan, dihitung di database
+// Rentang waktu tab Ringkasan, dihitung dengan jam Jakarta. hari-ini dimulai pukul 00.00 WIB.
+// Isinya potongan SQL yang ditulis di kode ini sendiri, jadi aman dipakai langsung di query.
+const SUMMARY_RANGES = {
+  'hari-ini': "orders.created_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta'",
+  '7-hari': "orders.created_at >= now() - interval '7 days'",
+  '30-hari': "orders.created_at >= now() - interval '30 days'",
+  semua: 'TRUE',
+}
+
+// GET /api/admin/summary?range=7-hari: angka untuk tab Ringkasan, dihitung di database
 // supaya browser tidak perlu mengambil semua pesanan.
+// range mengatur pendapatan, total pesanan, dan donat terlaris. "Perlu diproses" dan pesanan terbaru
+// tidak ikut rentang waktu, karena pesanan lama yang belum diproses tetap harus terlihat.
 app.get('/api/admin/summary', async (req, res) => {
+  const range = typeof req.query.range === 'string' && req.query.range !== '' ? req.query.range : 'semua'
+  if (!Object.hasOwn(SUMMARY_RANGES, range)) {
+    return res.status(400).json({ message: 'Rentang waktu tidak valid.' })
+  }
+  const rangeSql = SUMMARY_RANGES[range]
+
   try {
     await tryExpireOldOrders()
 
     const totalsResult = await pool.query(
       `SELECT
-         count(*)::int AS total_orders,
+         (count(*) FILTER (WHERE ${rangeSql}))::int AS total_orders,
          -- bigint, karena int berhenti di sekitar Rp 2,1 miliar.
-         COALESCE(sum(orders.total) FILTER (WHERE ${EARNED_ORDER_SQL}), 0)::bigint AS revenue,
+         COALESCE(sum(orders.total) FILTER (WHERE ${rangeSql} AND ${EARNED_ORDER_SQL}), 0)::bigint AS revenue,
          (count(*) FILTER (WHERE ${NEEDS_ACTION_SQL}))::int AS needs_action
        FROM orders`
     )
 
-    // Donat terlaris dari pesanan yang sama dengan pendapatan. Dikelompokkan per nama di order_items,
-    // supaya donat yang sudah dihapus atau diganti namanya tetap terhitung sesuai nama saat dibeli.
+    // Donat terlaris dari pesanan yang sama dengan pendapatan. Dikelompokkan per produk (menu_item_id),
+    // jadi produk yang namanya diganti tetap satu baris, dengan nama terbarunya.
     const bestResult = await pool.query(
-      `SELECT order_items.item_name AS name, sum(order_items.quantity)::int AS quantity
-       FROM order_items JOIN orders ON orders.id = order_items.order_id
-       WHERE ${EARNED_ORDER_SQL}
-       GROUP BY order_items.item_name
+      `SELECT menu_items.name AS name, sum(order_items.quantity)::int AS quantity
+       FROM order_items
+       JOIN orders ON orders.id = order_items.order_id
+       JOIN menu_items ON menu_items.id = order_items.menu_item_id
+       WHERE ${rangeSql} AND ${EARNED_ORDER_SQL}
+       GROUP BY menu_items.id, menu_items.name
        ORDER BY quantity DESC, name
        LIMIT 5`
     )
@@ -1039,6 +1108,7 @@ app.get('/api/admin/summary', async (req, res) => {
     const latest = await loadOrders('', [], 'LIMIT 5')
     const totals = totalsResult.rows[0]
     res.json({
+      range: range,
       // Library pg mengirim bigint sebagai teks, supaya angka sangat besar tidak berubah. Rupiah aman diubah ke Number.
       revenue: Number(totals.revenue),
       totalOrders: totals.total_orders,
