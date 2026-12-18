@@ -5,6 +5,7 @@ import MenuCard from '../components/MenuCard'
 import PageShell from '../components/PageShell'
 import { useShop } from '../context/ShopContext'
 import { PROMO_PROGRAMS, PROMO_SLIDES, VOUCHER_TYPE_LABELS, VOUCHERS } from '../data/vouchers'
+import { isVoucherActive } from '../utils/order'
 import { formatRupiah } from '../utils/format'
 
 const FILTERS = ['Semua', ...Object.keys(VOUCHER_TYPE_LABELS)]
@@ -17,8 +18,10 @@ export default function PromoPage() {
   const [filter, setFilter] = useState('Semua')
 
   const highlighted = decodeURIComponent(hash.slice(1))
-  const flash = VOUCHERS.find((v) => v.flash)
-  const regular = VOUCHERS.filter((v) => !v.flash)
+  // Voucher yang sudah lewat tanggal berlakunya tidak ditampilkan, karena server akan menolaknya.
+  const activeVouchers = VOUCHERS.filter((v) => isVoucherActive(v))
+  const flash = activeVouchers.find((v) => v.flash)
+  const regular = activeVouchers.filter((v) => !v.flash)
   const shown = filter === 'Semua' ? regular : regular.filter((v) => v.type === filter)
   const bundles = products.filter((p) => p.category === 'Box Sets & Bundles')
 

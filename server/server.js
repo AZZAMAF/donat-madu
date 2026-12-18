@@ -1,19 +1,19 @@
 import express from 'express'
 import cors from 'cors'
+import { rateLimit } from 'express-rate-limit'
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
 import { auth } from './auth.js'
+import { CLIENT_URL } from './config.js'
 import pool from './db.js'
-import { VOUCHERS, calculateDiscount } from './vouchers.js'
+import { SHIPPING_FEE, VOUCHERS, calculateDiscount, isVoucherActive } from './vouchers.js'
 import { cancelPayment, createPayment, getPaymentStatus, simulatePayment, verifyCallback } from './payment-gateway.js'
 
 const app = express()
 const PORT = process.env.PORT || 3001
-// Kalau ubah ongkir di sini, ubah juga SHIPPING_FEE di client/src/data/vouchers.js.
-const SHIPPING_FEE = 10000
 
-// Browser memblokir request antar port yang berbeda (5173 ke 3001) kalau server tidak mengizinkan.
+// Browser memblokir request antar alamat yang berbeda (5173 ke 3001) kalau server tidak mengizinkan.
 // credentials: true mengizinkan browser ikut mengirim cookie login.
-app.use(cors({ origin: 'http://localhost:5173', credentials: true }))
+app.use(cors({ origin: CLIENT_URL, credentials: true }))
 
 // Semua alamat /api/auth/... (daftar, login, logout, baca session) diurus Better Auth.
 // Harus di atas express.json(), karena Better Auth perlu membaca body request sendiri.
@@ -21,6 +21,35 @@ app.all('/api/auth/*splat', toNodeHandler(auth))
 
 // Mengubah body JSON dari request menjadi object JavaScript di req.body.
 app.use(express.json())
+
+// Pembatas jumlah request per alamat IP, supaya satu orang tidak bisa membanjiri toko
+// dengan pesanan atau alamat palsu. Hitungannya disimpan di memori server, jadi hilang saat server di-restart.
+// Kalau nanti server dipasang di belakang proxy (misalnya Nginx atau hosting), tambahkan
+// app.set('trust proxy', 1), supaya yang dihitung IP pengunjung, bukan IP proxy.
+function createLimiter(maxRequests, message) {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 menit
+    limit: maxRequests,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { message: message },
+  })
+}
+
+// Membuat pesanan: 20 kali per 15 menit sudah jauh di atas kebutuhan pembeli biasa.
+const orderLimiter = createLimiter(20, 'Terlalu banyak pesanan dalam waktu singkat. Coba lagi beberapa menit lagi.')
+// Semua perubahan lain (alamat, bayar, batal, admin): 200 kali per 15 menit.
+const writeLimiter = createLimiter(200, 'Terlalu banyak permintaan. Coba lagi beberapa menit lagi.')
+
+app.post('/api/orders', orderLimiter)
+// GET tidak dibatasi di sini, karena hanya membaca dan tidak mengubah database.
+// Callback dari payment gateway juga tidak dibatasi, karena semua callback datang dari IP gateway yang sama.
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.path === '/payments/callback') {
+    return next()
+  }
+  writeLimiter(req, res, next)
+})
 
 // Membuat nomor pesanan, contoh: MD-123456AB12.
 // Ada bagian acak supaya nomor pesanan orang lain tidak mudah ditebak.
@@ -234,7 +263,7 @@ app.post('/api/orders', async (req, res) => {
     let discount = 0
     if (voucherCode) {
       const voucher = VOUCHERS.find((item) => item.code === voucherCode)
-      if (!voucher || subtotal < voucher.minSpend) {
+      if (!voucher || !isVoucherActive(voucher) || subtotal < voucher.minSpend) {
         return res.status(400).json({ message: 'Voucher tidak bisa dipakai untuk pesanan ini.' })
       }
       discount = calculateDiscount(voucher, subtotal, shippingFee)
@@ -905,6 +934,15 @@ app.patch('/api/admin/orders/:orderCode/status', async (req, res) => {
         [order.id]
       )
     } else {
+      // Pesanan online baru boleh diproses setelah lunas, supaya donat tidak dibuat atau dikirim
+      // untuk pesanan yang belum dibayar. COD dibayar di tempat, jadi boleh langsung diproses.
+      // 'menunggu' tetap boleh, supaya admin bisa membatalkan langkah yang salah klik.
+      if (newStatus !== 'menunggu' && order.payment_method !== 'cod') {
+        const paymentStatus = await updatePaymentStatus(order)
+        if (paymentStatus !== 'paid') {
+          return res.status(400).json({ message: 'Pesanan online ini belum lunas, jadi belum bisa diproses.' })
+        }
+      }
       // Syarat <> 'dibatalkan' menjaga pesanan yang baru saja dibatalkan pembeli tidak hidup lagi.
       await pool.query(
         "UPDATE orders SET fulfillment_status = $1 WHERE id = $2 AND fulfillment_status <> 'dibatalkan'",

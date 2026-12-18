@@ -275,6 +275,9 @@ export function ShopProvider({ children }) {
         if (authError.code === 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL') {
           return { ok: false, message: 'Email sudah terdaftar. Silakan masuk.' }
         }
+        if (authError.status === 429) {
+          return { ok: false, message: 'Terlalu banyak percobaan daftar. Tunggu 10 detik, lalu coba lagi.' }
+        }
         return { ok: false, message: 'Pendaftaran gagal. Coba lagi.' }
       }
       setAccount(data.user)
@@ -300,6 +303,10 @@ export function ShopProvider({ children }) {
         // supaya orang tidak bisa mencari tahu email mana yang terdaftar.
         if (authError.status === 401) {
           return { ok: false, message: 'Email atau password salah.' }
+        }
+        // 429 artinya terlalu banyak percobaan (batasnya 3 kali per 10 detik, lihat auth.js).
+        if (authError.status === 429) {
+          return { ok: false, message: 'Terlalu banyak percobaan masuk. Tunggu 10 detik, lalu coba lagi.' }
         }
         return { ok: false, message: 'Gagal masuk. Coba lagi.' }
       }

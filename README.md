@@ -32,6 +32,7 @@ Buka `server/.env`, lalu isi semuanya:
 |---|---|
 | `DATABASE_URL` | `postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev` |
 | `PORT` | `3001` |
+| `CLIENT_URL` | Alamat website, tanpa garis miring di akhir. Biarkan `http://localhost:5173` kalau dijalankan di laptop |
 | `BETTER_AUTH_SECRET` | Teks acak untuk menandatangani cookie login. Buat dengan `openssl rand -base64 32` |
 | `BETTER_AUTH_URL` | `http://localhost:3001` |
 | `ADMIN_EMAIL` | Email akun admin |
@@ -114,6 +115,19 @@ Ulangi langkah 3 dengan nama database `donat_madu_test`. Untuk `seed-admin.js` d
 DATABASE_URL="postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_test" node seed-admin.js
 DATABASE_URL="postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_test" npm run dev
 ```
+
+### Tes otomatis
+
+Tes menjalankan server sungguhan di port 3099 dengan database `donat_madu_test`, lalu mengecek aturan admin, produk, status pesanan, pembayaran, alamat, data diri, dan voucher. Database tes harus sudah dibuat dan diisi (langkah di atas).
+
+```bash
+cd server
+npm test
+```
+
+Nama database diambil dari `DATABASE_URL` di `.env`, dengan nama database diganti menjadi `donat_madu_test`. Kalau alamatnya berbeda, isi `TEST_DATABASE_URL`. Tes menolak jalan kalau nama databasenya tidak berakhiran `_test`, karena tes membuat dan menghapus data. Yang dihapus hanya data buatan tes sendiri.
+
+Kalau server tidak berjalan di `http://localhost:3001`, salin `client/.env.example` menjadi `client/.env` lalu isi `VITE_API_URL`.
 
 ## Alur login
 
@@ -284,7 +298,11 @@ Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersim
 - Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya harus dikembalikan toko secara manual.
 - Pesanan yang sudah dibatalkan tidak bisa diubah ke status lain lagi.
 - Pesanan yang dibuat sebelum ada login tidak punya pemilik di database, jadi tidak bisa dibatalkan atau dibayar.
-- Aturan voucher ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya.
+- Aturan voucher dan ongkir ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya. `npm test` gagal kalau keduanya berbeda.
+- Voucher hanya berlaku sampai tanggal `validUntil` (jam Jakarta), dicek di client dan server. Semua voucher sekarang berakhir 31 Desember 2026. Perpanjang tanggalnya di kedua file kalau promo masih jalan.
+- Pesanan online baru bisa diubah ke Diproses, Dikirim, atau Selesai setelah lunas. COD bisa langsung diproses.
+- "Pendapatan" di dashboard hanya menghitung pesanan online yang lunas dan COD yang sudah Selesai.
+- Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Hitungannya disimpan di memori server, jadi ulang dari nol saat server di-restart.
 
 ## Halaman
 

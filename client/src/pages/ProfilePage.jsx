@@ -9,7 +9,7 @@ import StatusBadge from '../components/StatusBadge'
 import { useShop } from '../context/ShopContext'
 import { VOUCHERS } from '../data/vouchers'
 import { formatRupiah, formatTanggal } from '../utils/format'
-import { canCancelOrder, canPayOrder, getOrderStatusText } from '../utils/order'
+import { canCancelOrder, canPayOrder, getOrderStatusText, isVoucherActive } from '../utils/order'
 
 const inputClass =
   'w-full rounded-[12px] border border-neutral-dark/20 bg-white px-4 py-3 text-neutral-dark outline-none transition focus:border-secondary'
@@ -356,7 +356,8 @@ function VoucherTab() {
         <Link to="/promo" className="text-sm font-semibold text-accent-dark hover:underline">Semua promo →</Link>
       </div>
       <ul className="grid gap-4 md:grid-cols-2">
-        {VOUCHERS.map((v) => {
+        {/* Voucher yang sudah berakhir tidak ditampilkan, karena server akan menolaknya. */}
+        {VOUCHERS.filter((v) => isVoucherActive(v)).map((v) => {
           const selected = voucherCode === v.code
           return (
             <li key={v.code} className={`flex items-center gap-4 rounded-[16px] border bg-white p-4 ${selected ? 'border-secondary ring-2 ring-primary/40' : 'border-neutral-dark/10'}`}>

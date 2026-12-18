@@ -7,7 +7,7 @@ import Toast from '../components/Toast'
 import { useShop } from '../context/ShopContext'
 import { BRAND } from '../data/content'
 import { categoryLabel, formatRupiah, formatTanggal } from '../utils/format'
-import { ORDER_STATUSES, PAYMENT_STATUS_TEXT } from '../utils/order'
+import { isOrderEarned, ORDER_STATUSES, PAYMENT_STATUS_TEXT } from '../utils/order'
 
 const inputClass =
   'w-full rounded-[10px] border border-neutral-dark/20 bg-white px-3 py-2.5 text-sm text-neutral-dark outline-none transition focus:border-secondary'
@@ -27,7 +27,17 @@ export default function AdminPage() {
   const [tab, setTab] = useState('ringkasan')
   // Pesan error kalau pesanan gagal diambil. '' artinya tidak ada.
   const [loadError, setLoadError] = useState('')
+  // true selama pesanan sedang diambil ulang lewat tombol "Muat ulang".
+  const [isReloading, setIsReloading] = useState(false)
   const isAdmin = user?.role === 'admin'
+
+  // Pesanan baru dari pembeli tidak muncul sendiri, jadi admin bisa mengambil ulang lewat tombol ini.
+  const reload = async () => {
+    setIsReloading(true)
+    const result = await loadAdminOrders()
+    setIsReloading(false)
+    setLoadError(result.ok ? '' : result.message)
+  }
 
   // Mengambil semua pesanan setelah admin masuk.
   // Kapan jalan: setelah tampilan pertama, lalu setiap kali isAdmin berubah (misalnya baru login).
@@ -61,8 +71,15 @@ export default function AdminPage() {
       </header>
 
       <div className="mx-auto max-w-[1280px] px-5 py-8 sm:px-8">
-        <h1 className="mb-1 font-headline text-4xl text-neutral-dark">Dashboard</h1>
-        <p className="mb-6 text-neutral-dark/60">Kelola produk dan pesanan Madu Donut.</p>
+        <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="mb-1 font-headline text-4xl text-neutral-dark">Dashboard</h1>
+            <p className="text-neutral-dark/60">Kelola produk dan pesanan Madu Donut.</p>
+          </div>
+          <button type="button" onClick={reload} disabled={isReloading} className="h-11 shrink-0 whitespace-nowrap rounded-full border border-neutral-dark/25 bg-white px-4 py-2.5 text-sm font-semibold text-neutral-dark hover:bg-white/70 disabled:opacity-60">
+            {isReloading ? 'Memuat...' : 'Muat ulang pesanan'}
+          </button>
+        </div>
         {loadError && <p role="alert" className="mb-6 rounded-[12px] bg-accent-red/10 px-4 py-3 text-sm text-accent-red">{loadError}</p>}
 
         <nav className="mb-8 flex gap-2 overflow-x-auto pb-1" role="tablist">
@@ -119,13 +136,15 @@ function AdminLogin() {
 
 function Overview({ onGoTo }) {
   const { adminOrders: orders, products } = useShop()
-  const valid = orders.filter((o) => o.status !== 'Dibatalkan')
-  const revenue = valid.reduce((sum, o) => sum + o.total, 0)
+  // Hanya pesanan yang uangnya benar-benar masuk (lihat isOrderEarned di utils/order.js).
+  // Pesanan yang belum dibayar, kedaluwarsa, atau gagal tidak dihitung.
+  const earned = orders.filter(isOrderEarned)
+  const revenue = earned.reduce((sum, o) => sum + o.total, 0)
   const waiting = orders.filter((o) => o.status === 'Menunggu Konfirmasi').length
 
-  // Hitung donat terlaris dari semua pesanan yang tidak dibatalkan.
+  // Hitung donat terlaris dari pesanan yang sama dengan pendapatan.
   const sold = {}
-  valid.forEach((o) => o.items.forEach((i) => { sold[i.name] = (sold[i.name] ?? 0) + i.qty }))
+  earned.forEach((o) => o.items.forEach((i) => { sold[i.name] = (sold[i.name] ?? 0) + i.qty }))
   const best = Object.entries(sold).sort((a, b) => b[1] - a[1]).slice(0, 5)
   const maxSold = best[0]?.[1] ?? 1
 
@@ -350,6 +369,8 @@ function OrderManager() {
                   <p className="font-semibold text-neutral-dark">{o.id} · {o.customer.name}</p>
                   <p className="text-xs text-neutral-dark/55">{formatTanggal(o.createdAt)} · {o.items.length} jenis donat · {o.delivery === 'antar' ? 'Diantar' : 'Ambil di toko'}</p>
                 </button>
+                {/* Status bayar ditampilkan di luar detail, karena pesanan online yang belum lunas tidak bisa diproses. */}
+                <StatusBadge status={o.payment === 'cod' ? 'COD' : PAYMENT_STATUS_TEXT[o.paymentStatus]} />
                 <strong className="text-accent-dark">{formatRupiah(o.total)}</strong>
                 <label className="sr-only" htmlFor={`status-${o.id}`}>Status {o.id}</label>
                 {/* Pesanan batal dikunci, karena server menolak menghidupkannya lagi. */}

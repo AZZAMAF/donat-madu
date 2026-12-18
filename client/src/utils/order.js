@@ -5,10 +5,19 @@ export function findVoucher(code) {
   return VOUCHERS.find((v) => v.code === code.trim().toUpperCase()) ?? null
 }
 
+// true kalau voucher masih berlaku hari ini, dihitung dengan jam Jakarta (WIB).
+// Harus sama dengan isVoucherActive di server/vouchers.js.
+export function isVoucherActive(voucher, now = new Date()) {
+  // Format sv-SE menghasilkan YYYY-MM-DD, jadi bisa dibandingkan langsung sebagai teks.
+  const today = now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Jakarta' })
+  return today <= voucher.validUntil
+}
+
 // Cek apakah voucher boleh dipakai untuk subtotal tertentu.
 export function checkVoucher(code, subtotal) {
   const voucher = findVoucher(code)
   if (!voucher) return { ok: false, message: 'Kode voucher tidak ditemukan.' }
+  if (!isVoucherActive(voucher)) return { ok: false, message: `Voucher ${voucher.code} sudah berakhir.` }
   if (subtotal < voucher.minSpend) {
     return {
       ok: false,
@@ -106,6 +115,14 @@ export function getOrderStatusText(order) {
   // Kalau admin sudah memproses atau pesanan dibatalkan, status itu yang lebih penting.
   if (order.status !== 'Menunggu Konfirmasi') return order.status
   return PAYMENT_STATUS_TEXT[order.paymentStatus] ?? order.status
+}
+
+// true kalau uang pesanan ini sudah diterima toko: pesanan online yang lunas, atau COD yang sudah selesai.
+// Pesanan yang dibatalkan admin tidak dihitung walaupun lunas, karena uangnya dikembalikan.
+export function isOrderEarned(order) {
+  if (order.status === 'Dibatalkan') return false
+  if (order.payment === 'cod') return order.status === 'Selesai'
+  return order.paymentStatus === 'paid'
 }
 
 // Pelanggan boleh membatalkan selama admin belum memproses pesanan dan pesanan belum dibayar.

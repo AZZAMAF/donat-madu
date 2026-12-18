@@ -1,5 +1,6 @@
 import { betterAuth } from 'better-auth'
 import { APIError } from 'better-auth/api'
+import { CLIENT_URL } from './config.js'
 import pool from './db.js'
 
 // Tanpa secret sendiri, cookie login bisa dipalsukan. Jadi server lebih baik berhenti daripada jalan tanpa ini.
@@ -21,13 +22,20 @@ export const auth = betterAuth({
 
   // Alamat website yang boleh memakai login ini. Request dari website lain ditolak,
   // supaya situs jahat tidak bisa login atau logout atas nama pengunjung.
-  trustedOrigins: ['http://localhost:5173'],
+  trustedOrigins: [CLIENT_URL],
 
   emailAndPassword: {
     // Login memakai email dan password. Cara lain (Google dan lainnya) tidak diaktifkan.
     enabled: true,
     // Password pendek mudah ditebak. Angka ini harus sama dengan pengecekan di LoginPage.jsx.
     minPasswordLength: 8,
+  },
+
+  // Pembatas percobaan login dan daftar. Bawaan Better Auth hanya aktif saat NODE_ENV=production,
+  // jadi dinyalakan selalu, supaya password tidak bisa ditebak berkali-kali dengan cepat.
+  // Aturan bawaannya: masuk dan daftar paling banyak 3 kali per 10 detik per IP.
+  rateLimit: {
+    enabled: true,
   },
 
   session: {

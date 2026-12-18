@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { CLIENT_URL } from './config.js'
 import pool from './db.js'
 
 // SIMULASI PAYMENT GATEWAY. Tidak ada uang sungguhan.
@@ -9,8 +10,6 @@ import pool from './db.js'
 // data itu ada di server milik gateway dan kita hanya bisa menanyakannya.
 
 const PORT = process.env.PORT || 3001
-// Alamat website, tempat halaman bayar simulasi berada.
-const CLIENT_URL = 'http://localhost:5173'
 
 // Tanpa token, siapa pun bisa mengirim callback palsu. Jadi server lebih baik berhenti daripada jalan tanpa ini.
 if (!process.env.PAYMENT_CALLBACK_TOKEN) {
