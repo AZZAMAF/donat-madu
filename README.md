@@ -73,6 +73,12 @@ psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-admin.sql
 ```
 
+**Database lama yang dibuat sebelum alamat disimpan di database** cukup menjalankan `add-addresses.sql` sekali. Alamat lama yang dulu tersimpan di browser tidak ikut pindah, jadi perlu disimpan ulang dari halaman profil.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-addresses.sql
+```
+
 ### 4. Jalankan server dan client
 
 Server dan client jalan bersamaan, jadi butuh dua terminal.
@@ -224,6 +230,7 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | `menu_items` | Donat yang dijual (18 dari `seed.sql`). Produk yang dihapus admin tidak ikut terhapus, hanya `is_active` menjadi `false`, karena pesanan lama masih menunjuk ke sana |
 | `orders` | Satu baris per checkout. `user_id` berisi id pembeli (NULL untuk pesanan sebelum ada login), `status` awalnya `pending`. Kolom `payment_id`, `payment_url`, `payment_type`, dan `paid_at` berisi data pembayaran (NULL untuk COD). `fulfillment_status` adalah status yang diatur admin: `menunggu`, `diproses`, `dikirim`, `selesai`, atau `dibatalkan` |
 | `order_items` | Donat di dalam tiap pesanan |
+| `addresses` | Alamat tersimpan, maksimal 10 per akun. Database menolak kalau satu akun punya dua alamat utama |
 | `fake_payments` | Data milik payment gateway simulasi: jumlah, status, dan batas waktu 24 jam |
 
 ## Endpoint
@@ -240,6 +247,11 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | POST | `/api/payments/callback` | Kabar dari gateway. Wajib membawa token rahasia |
 | GET | `/api/payments/:paymentId` | Khusus simulasi: data halaman bayar. Hanya pemilik pesanan |
 | POST | `/api/payments/:paymentId/simulate` | Khusus simulasi: tombol bayar dan gagal. Hanya pemilik pesanan |
+| GET | `/api/addresses` | Alamat tersimpan milik akun yang sedang login |
+| POST | `/api/addresses` | Menambah alamat. Alamat pertama otomatis menjadi alamat utama |
+| PUT | `/api/addresses/:id` | Mengubah alamat. Hanya pemiliknya |
+| DELETE | `/api/addresses/:id` | Menghapus alamat. Kalau alamat utama yang dihapus, alamat paling lama menjadi penggantinya |
+| POST | `/api/addresses/:id/default` | Menjadikan satu alamat sebagai alamat utama |
 | GET | `/api/admin/orders` | Khusus admin: semua pesanan dari semua pembeli |
 | PATCH | `/api/admin/orders/:orderCode/status` | Khusus admin: mengganti status pesanan. Membatalkan pesanan yang belum dibayar ikut mematikan link bayarnya |
 | POST | `/api/admin/menu` | Khusus admin: menambah donat |
@@ -249,6 +261,7 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | POST | `/api/auth/sign-in/email` | Masuk |
 | POST | `/api/auth/sign-out` | Keluar |
 | GET | `/api/auth/get-session` | Data akun yang sedang login |
+| POST | `/api/auth/update-user` | Mengubah nama dan nomor HP dari halaman Data Diri. Email dan role tidak bisa diubah. Isinya dicek di `databaseHooks` di `auth.js` |
 
 Alamat `/api/admin/...` menjawab 401 kalau belum login dan 403 kalau akunnya bukan admin. Role dicek di server, bukan hanya di halaman admin.
 
@@ -264,9 +277,8 @@ Alamat `/api/auth/...` disediakan Better Auth. Library ini juga punya alamat baw
 
 ## Batasan yang perlu diketahui
 
-Produk, pesanan, dan status dari admin sudah tersimpan di database.
+Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersimpan di database. Yang masih di `localStorage` hanya keranjang, wishlist, dan voucher yang dipilih.
 
-- Alamat tersimpan dan perubahan data diri masih simulasi di `localStorage`, jadi hanya ada di browser itu. Tabel `user` tidak ikut berubah.
 - Belum ada lupa password, verifikasi email, dan login Google. Tombol Google hanya menampilkan pesan.
 - Pembayaran hanya simulasi.
 - Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya harus dikembalikan toko secara manual.
