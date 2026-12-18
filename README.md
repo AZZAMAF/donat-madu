@@ -67,6 +67,12 @@ psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -c 'A
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-payment.sql
 ```
 
+**Database lama yang dibuat sebelum dashboard admin tersambung ke database** cukup menjalankan `add-admin.sql` sekali. File ini menambah kolom `orders.fulfillment_status` dan `menu_items.is_active`. Pesanan lama menjadi "Menunggu Konfirmasi", kecuali yang sudah dibatalkan.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-admin.sql
+```
+
 ### 4. Jalankan server dan client
 
 Server dan client jalan bersamaan, jadi butuh dua terminal.
@@ -215,8 +221,8 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | `session` | Login yang sedang berlaku: token, pemilik, dan kapan berakhir. Dihapus saat logout |
 | `verification` | Dibuat otomatis oleh Better Auth, tidak dipakai |
 | `categories` | Kategori menu |
-| `menu_items` | 18 donat yang dijual |
-| `orders` | Satu baris per checkout. `user_id` berisi id pembeli (NULL untuk pesanan sebelum ada login), `status` awalnya `pending`. Kolom `payment_id`, `payment_url`, `payment_type`, dan `paid_at` berisi data pembayaran (NULL untuk COD) |
+| `menu_items` | Donat yang dijual (18 dari `seed.sql`). Produk yang dihapus admin tidak ikut terhapus, hanya `is_active` menjadi `false`, karena pesanan lama masih menunjuk ke sana |
+| `orders` | Satu baris per checkout. `user_id` berisi id pembeli (NULL untuk pesanan sebelum ada login), `status` awalnya `pending`. Kolom `payment_id`, `payment_url`, `payment_type`, dan `paid_at` berisi data pembayaran (NULL untuk COD). `fulfillment_status` adalah status yang diatur admin: `menunggu`, `diproses`, `dikirim`, `selesai`, atau `dibatalkan` |
 | `order_items` | Donat di dalam tiap pesanan |
 | `fake_payments` | Data milik payment gateway simulasi: jumlah, status, dan batas waktu 24 jam |
 
@@ -229,14 +235,22 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | GET | `/api/orders/:orderCode` | Satu pesanan beserta isinya. Hanya pemiliknya: 401 kalau belum login, 404 kalau milik orang lain |
 | POST | `/api/orders/:orderCode/pay` | Membuat halaman pembayaran. Hanya pemiliknya, bukan untuk COD |
 | POST | `/api/orders/:orderCode/check-payment` | Mengecek status pembayaran ke gateway. Hanya pemiliknya |
-| POST | `/api/orders/:orderCode/cancel` | Membatalkan pesanan yang belum dibayar. Hanya pemiliknya |
+| GET | `/api/my-orders` | Semua pesanan milik akun yang sedang login, untuk riwayat di profil |
+| POST | `/api/orders/:orderCode/cancel` | Membatalkan pesanan yang belum dibayar dan belum diproses admin. Hanya pemiliknya |
 | POST | `/api/payments/callback` | Kabar dari gateway. Wajib membawa token rahasia |
 | GET | `/api/payments/:paymentId` | Khusus simulasi: data halaman bayar. Hanya pemilik pesanan |
 | POST | `/api/payments/:paymentId/simulate` | Khusus simulasi: tombol bayar dan gagal. Hanya pemilik pesanan |
+| GET | `/api/admin/orders` | Khusus admin: semua pesanan dari semua pembeli |
+| PATCH | `/api/admin/orders/:orderCode/status` | Khusus admin: mengganti status pesanan. Membatalkan pesanan yang belum dibayar ikut mematikan link bayarnya |
+| POST | `/api/admin/menu` | Khusus admin: menambah donat |
+| PUT | `/api/admin/menu/:id` | Khusus admin: mengubah donat |
+| DELETE | `/api/admin/menu/:id` | Khusus admin: menyembunyikan donat dari toko |
 | POST | `/api/auth/sign-up/email` | Daftar |
 | POST | `/api/auth/sign-in/email` | Masuk |
 | POST | `/api/auth/sign-out` | Keluar |
 | GET | `/api/auth/get-session` | Data akun yang sedang login |
+
+Alamat `/api/admin/...` menjawab 401 kalau belum login dan 403 kalau akunnya bukan admin. Role dicek di server, bukan hanya di halaman admin.
 
 Alamat `/api/auth/...` disediakan Better Auth. Library ini juga punya alamat bawaan lain, misalnya ganti password, yang tidak dipakai website ini.
 
@@ -250,17 +264,14 @@ Alamat `/api/auth/...` disediakan Better Auth. Library ini juga punya alamat baw
 
 ## Batasan yang perlu diketahui
 
-Login sudah asli, tapi isi dashboard admin masih **simulasi** di `localStorage`, belum tersambung ke database.
+Produk, pesanan, dan status dari admin sudah tersimpan di database.
 
-- **Edit, tambah, dan hapus produk di admin hanya berlaku di browser itu.** Checkout tetap memakai harga dari database, dan produk buatan admin ditolak dengan pesan "Produk tidak tersedia".
-- **Sebelum demo checkout, buka Admin > Produk, lalu klik "Reset data awal"** supaya menu yang tampil berasal dari database. Kosongkan juga keranjang yang berisi produk editan admin.
-- Alamat tersimpan dan perubahan data diri hanya ada di browser itu. Tabel `user` tidak ikut berubah.
-- Riwayat pesanan di profil hanya menampilkan pesanan yang dibuat di browser yang sama.
+- Alamat tersimpan dan perubahan data diri masih simulasi di `localStorage`, jadi hanya ada di browser itu. Tabel `user` tidak ikut berubah.
 - Belum ada lupa password, verifikasi email, dan login Google. Tombol Google hanya menampilkan pesan.
 - Pembayaran hanya simulasi.
-- Pembatalan oleh pembeli tersimpan di database. Ubah status dan pembatalan oleh admin hanya berubah di layar, jadi pesanan yang dibatalkan admin masih bisa dibayar lewat link bayarnya.
+- Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya harus dikembalikan toko secara manual.
+- Pesanan yang sudah dibatalkan tidak bisa diubah ke status lain lagi.
 - Pesanan yang dibuat sebelum ada login tidak punya pemilik di database, jadi tidak bisa dibatalkan atau dibayar.
-- Admin hanya melihat pesanan yang dibuat di browser yang sama.
 - Aturan voucher ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya.
 
 ## Halaman
