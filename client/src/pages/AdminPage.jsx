@@ -25,6 +25,20 @@ export default function AdminPage() {
   const { user, logout } = useShop()
   // Tab admin yang sedang dibuka.
   const [tab, setTab] = useState('ringkasan')
+  // Filter awal tab Pesanan. Diisi 'perlu-diproses' saat kartu "Perlu diproses" di Ringkasan diklik.
+  const [orderFilter, setOrderFilter] = useState('')
+
+  // Membuka tab lewat tombol tab: tab Pesanan selalu mulai dari filter Semua.
+  const openTab = (id) => {
+    setOrderFilter('')
+    setTab(id)
+  }
+
+  // Membuka tab Pesanan dengan filter tertentu, dipakai oleh tombol di Ringkasan.
+  const openOrders = (filter) => {
+    setOrderFilter(filter)
+    setTab('pesanan')
+  }
   // Angka yang dinaikkan tombol "Muat ulang". Ringkasan dan daftar pesanan mengambil data lagi setiap kali angka ini berubah.
   const [reloadKey, setReloadKey] = useState(0)
   const isAdmin = user?.role === 'admin'
@@ -62,15 +76,15 @@ export default function AdminPage() {
 
         <nav className="mb-8 flex gap-2 overflow-x-auto pb-1" role="tablist">
           {TABS.map((t) => (
-            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} className={`inline-flex shrink-0 items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition ${tab === t.id ? 'bg-neutral-dark text-white' : 'bg-white text-neutral-dark hover:bg-white/70'}`}>
+            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => openTab(t.id)} className={`inline-flex shrink-0 items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition ${tab === t.id ? 'bg-neutral-dark text-white' : 'bg-white text-neutral-dark hover:bg-white/70'}`}>
               <Icon name={t.icon} className="size-4" /> {t.label}
             </button>
           ))}
         </nav>
 
-        {tab === 'ringkasan' && <Overview onGoTo={setTab} reloadKey={reloadKey} />}
+        {tab === 'ringkasan' && <Overview onOpenOrders={openOrders} reloadKey={reloadKey} />}
         {tab === 'produk' && <ProductManager />}
-        {tab === 'pesanan' && <OrderManager reloadKey={reloadKey} />}
+        {tab === 'pesanan' && <OrderManager initialFilter={orderFilter} reloadKey={reloadKey} />}
       </div>
       <Toast />
     </div>
@@ -126,7 +140,7 @@ const SUMMARY_RANGES = [
 ]
 
 // Tab Ringkasan. Semua angka dihitung server (GET /api/admin/summary), bukan dari daftar pesanan di browser.
-function Overview({ onGoTo, reloadKey }) {
+function Overview({ onOpenOrders, reloadKey }) {
   const { products, loadAdminSummary } = useShop()
   // Rentang waktu yang dipilih, berupa code dari SUMMARY_RANGES.
   const [range, setRange] = useState('semua')
@@ -168,7 +182,7 @@ function Overview({ onGoTo, reloadKey }) {
         <StatCard label="Pendapatan" value={formatRupiah(summary.revenue)} icon="chart" />
         <StatCard label="Total pesanan" value={summary.totalOrders} icon="bag" />
         {/* Hanya pesanan yang bisa langsung diproses: COD baru dan pesanan online yang sudah lunas. */}
-        <StatCard label="Perlu diproses" value={summary.needsAction} icon="check" highlight={summary.needsAction > 0} />
+        <StatCard label="Perlu diproses" value={summary.needsAction} icon="check" highlight={summary.needsAction > 0} onClick={() => onOpenOrders('perlu-diproses')} />
         <StatCard label="Produk aktif" value={products.length} icon="box" />
       </div>
 
@@ -192,7 +206,7 @@ function Overview({ onGoTo, reloadKey }) {
         <section className="rounded-[20px] border border-neutral-dark/10 bg-[#FFFDF8] p-6">
           <div className="mb-5 flex items-center justify-between">
             <h2 className="font-headline text-2xl text-neutral-dark">Pesanan Terbaru</h2>
-            <button type="button" onClick={() => onGoTo('pesanan')} className="text-sm font-semibold text-accent-dark hover:underline">Semua →</button>
+            <button type="button" onClick={() => onOpenOrders('')} className="text-sm font-semibold text-accent-dark hover:underline">Semua →</button>
           </div>
           {orders.length === 0 ? (
             <p className="text-sm text-neutral-dark/60">Belum ada pesanan. Coba buat pesanan dari halaman toko.</p>
@@ -212,15 +226,18 @@ function Overview({ onGoTo, reloadKey }) {
   )
 }
 
-function StatCard({ label, value, icon, highlight }) {
+// onClick opsional: kalau diisi, kartu menjadi tombol (contohnya membuka daftar pesanan yang perlu diproses).
+function StatCard({ label, value, icon, highlight, onClick }) {
+  const Tag = onClick ? 'button' : 'div'
   return (
-    <div className={`rounded-[20px] border p-5 ${highlight ? 'border-neutral-dark bg-neutral-dark text-white' : 'border-neutral-dark/10 bg-[#FFFDF8] text-neutral-dark'}`}>
+    <Tag type={onClick ? 'button' : undefined} onClick={onClick} className={`rounded-[20px] border p-5 text-left ${onClick ? 'transition hover:-translate-y-0.5 hover:shadow-md' : ''} ${highlight ? 'border-neutral-dark bg-neutral-dark text-white' : 'border-neutral-dark/10 bg-[#FFFDF8] text-neutral-dark'}`}>
       <span className={`mb-4 grid size-10 place-items-center rounded-full ${highlight ? 'bg-white/15' : 'bg-cream-deep'}`}>
         <Icon name={icon} className="size-5" />
       </span>
       <p className={`mb-1 text-xs font-semibold uppercase tracking-[0.12em] ${highlight ? 'text-white/60' : 'text-neutral-dark/50'}`}>{label}</p>
       <p className="text-2xl font-bold">{value}</p>
-    </div>
+      {onClick && <p className={`mt-2 text-xs font-semibold ${highlight ? 'text-white/70' : 'text-accent-dark'}`}>Lihat pesanan →</p>}
+    </Tag>
   )
 }
 
@@ -363,10 +380,11 @@ const ORDER_FILTERS = [
 ]
 
 // Tab Pesanan. Pesanan diambil per halaman (20 pesanan), lalu disaring dan dicari di server.
-function OrderManager({ reloadKey }) {
+function OrderManager({ initialFilter, reloadKey }) {
   const { loadAdminOrders, updateOrderStatus, showToast } = useShop()
-  // Filter yang sedang dipilih, berupa code dari ORDER_FILTERS.
-  const [filter, setFilter] = useState('')
+  // Filter yang sedang dipilih, berupa code dari ORDER_FILTERS. Awalnya dari AdminPage
+  // (tab ini dibuat ulang setiap kali dibuka, jadi initialFilter selalu terbaca).
+  const [filter, setFilter] = useState(initialFilter)
   // Isi kotak pencarian, berubah setiap kali admin mengetik.
   const [searchText, setSearchText] = useState('')
   // Pencarian yang dikirim ke server. Diisi 300 ms setelah admin berhenti mengetik,

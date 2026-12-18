@@ -973,6 +973,18 @@ function toSearchPattern(text) {
   return '%' + text.replace(/[\\%_]/g, (char) => '\\' + char) + '%'
 }
 
+// Nomor HP di database dalam bentuk yang sama dengan normalizePhone: hanya angka, awalan 62 menjadi 0.
+// Bentuk ini harus sama persis dengan index orders_search_phone di add-indexes.sql, supaya index-nya terpakai.
+const normalPhoneSql = "regexp_replace(regexp_replace(orders.customer_phone, '[^0-9]', '', 'g'), '^62', '0')"
+
+// Mengubah teks pencarian yang berbentuk nomor HP, contoh '+62 812-345', menjadi '0812345'.
+// Hasilnya '' kalau teks itu bukan nomor HP (ada huruf) atau angkanya kurang dari 3.
+function normalizePhone(text) {
+  if (!/^[0-9+\-\s()]+$/.test(text)) return ''
+  const digits = text.replace(/[^0-9]/g, '').replace(/^62/, '0')
+  return digits.length >= 3 ? digits : ''
+}
+
 // GET /api/admin/orders?status=menunggu&q=budi&page=2: satu halaman pesanan untuk tab Pesanan.
 // status boleh kosong (semua pesanan), salah satu kode status, atau 'perlu-diproses'.
 // q (opsional) mencari di nomor pesanan, nama pembeli, nomor HP, dan email akun.
@@ -993,6 +1005,12 @@ app.get('/api/admin/orders', async (req, res) => {
     searchParams.push(toSearchPattern(search))
     searchSql = `(orders.order_code ILIKE $1 OR orders.customer_name ILIKE $1
                   OR orders.customer_phone ILIKE $1 OR "user".email ILIKE $1)`
+    // Nomor HP juga dicari dalam bentuk angka saja, jadi '0812', '+62812', dan '0812-' saling cocok.
+    const phone = normalizePhone(search)
+    if (phone !== '') {
+      searchParams.push('%' + phone + '%')
+      searchSql = `(${searchSql.slice(1, -1)} OR ${normalPhoneSql} LIKE $2)`
+    }
   }
 
   let statusSql = 'TRUE'
@@ -1060,12 +1078,19 @@ app.get('/api/admin/orders', async (req, res) => {
   }
 })
 
-// Rentang waktu tab Ringkasan, dihitung dengan jam Jakarta. hari-ini dimulai pukul 00.00 WIB.
+// Syarat SQL: pesanan dibuat sejak pukul 00.00 WIB, (days - 1) hari kalender yang lalu.
+// days = 1 berarti hari ini saja, days = 7 berarti hari ini ditambah 6 hari sebelumnya.
+function sinceJakartaDaysSql(days) {
+  return `orders.created_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta')
+    - interval '${days - 1} days') AT TIME ZONE 'Asia/Jakarta'`
+}
+
+// Rentang waktu tab Ringkasan, dihitung per hari kalender dengan jam Jakarta.
 // Isinya potongan SQL yang ditulis di kode ini sendiri, jadi aman dipakai langsung di query.
 const SUMMARY_RANGES = {
-  'hari-ini': "orders.created_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta'",
-  '7-hari': "orders.created_at >= now() - interval '7 days'",
-  '30-hari': "orders.created_at >= now() - interval '30 days'",
+  'hari-ini': sinceJakartaDaysSql(1),
+  '7-hari': sinceJakartaDaysSql(7),
+  '30-hari': sinceJakartaDaysSql(30),
   semua: 'TRUE',
 }
 

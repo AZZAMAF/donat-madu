@@ -140,6 +140,10 @@ scripts/cek.sh kedaluwarsa    # satu fitur saja (nama file di server/test tanpa 
 scripts/cek.sh --list         # daftar nama tes
 ```
 
+`ui-admin` menguji dashboard admin di browser sungguhan. Tes ini menyalakan Vite di port 5199 dan butuh Google Chrome atau Chromium (atur `CHROME_PATH` kalau lokasinya berbeda). Kalau browser tidak ditemukan, tes ini dilewati.
+
+**Pencarian pesanan lebih cepat dengan `pg_trgm`.** `add-indexes.sql` membuat index pencarian kalau extension `pg_trgm` tersedia (paket `postgresql-contrib`, contohnya `sudo dnf install postgresql-contrib`). Tanpa paket itu, file tetap berjalan dan pencarian tetap bekerja, hanya lebih lambat saat pesanan sudah puluhan ribu.
+
 Nama database diambil dari `DATABASE_URL` di `.env`, dengan nama database diganti menjadi `donat_madu_test`. Kalau alamatnya berbeda, isi `TEST_DATABASE_URL`. Tes menolak jalan kalau nama databasenya tidak berakhiran `_test`, karena tes membuat dan menghapus data. Yang dihapus hanya data buatan tes sendiri.
 
 Kalau server tidak berjalan di `http://localhost:3001`, salin `client/.env.example` menjadi `client/.env` lalu isi `VITE_API_URL`.
@@ -281,8 +285,8 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | PUT | `/api/addresses/:id` | Mengubah alamat. Hanya pemiliknya |
 | DELETE | `/api/addresses/:id` | Menghapus alamat. Kalau alamat utama yang dihapus, alamat paling lama menjadi penggantinya |
 | POST | `/api/addresses/:id/default` | Menjadikan satu alamat sebagai alamat utama |
-| GET | `/api/admin/orders?status=&q=&page=` | Khusus admin: 20 pesanan per halaman, terbaru di atas. `status` (opsional) berupa `menunggu`, `diproses`, `dikirim`, `selesai`, `dibatalkan`, atau `perlu-diproses` (COD baru dan pesanan online yang sudah lunas). `q` (opsional) mencari nomor pesanan, nama pembeli, nomor HP, dan email akun. Jawabannya juga berisi jumlah halaman dan jumlah pesanan per status sesuai pencarian |
-| GET | `/api/admin/summary?range=` | Khusus admin: pendapatan, total pesanan, dan 5 donat terlaris dalam rentang `hari-ini`, `7-hari`, `30-hari`, atau `semua` (bawaan, jam Jakarta). Ditambah jumlah pesanan yang perlu diproses dan 5 pesanan terbaru, yang tidak ikut rentang waktu. Donat terlaris dihitung per produk, jadi produk yang diganti namanya tetap satu baris |
+| GET | `/api/admin/orders?status=&q=&page=` | Khusus admin: 20 pesanan per halaman, terbaru di atas. `status` (opsional) berupa `menunggu`, `diproses`, `dikirim`, `selesai`, `dibatalkan`, atau `perlu-diproses` (COD baru dan pesanan online yang sudah lunas). `q` (opsional) mencari nomor pesanan, nama pembeli, nomor HP, dan email akun. Nomor HP cocok walaupun ditulis beda, contohnya `0812...`, `+62 812...`, atau pakai tanda hubung. Jawabannya juga berisi jumlah halaman dan jumlah pesanan per status sesuai pencarian |
+| GET | `/api/admin/summary?range=` | Khusus admin: pendapatan, total pesanan, dan 5 donat terlaris dalam rentang `hari-ini`, `7-hari`, `30-hari`, atau `semua` (bawaan). Rentang dihitung per hari kalender mulai pukul 00.00 WIB, jadi `7-hari` artinya hari ini ditambah 6 hari sebelumnya. Ditambah jumlah pesanan yang perlu diproses dan 5 pesanan terbaru, yang tidak ikut rentang waktu. Donat terlaris dihitung per produk, jadi produk yang diganti namanya tetap satu baris |
 | PATCH | `/api/admin/orders/:orderCode/status` | Khusus admin: mengganti status pesanan. Membatalkan pesanan yang belum dibayar ikut mematikan link bayarnya |
 | POST | `/api/admin/menu` | Khusus admin: menambah donat |
 | PUT | `/api/admin/menu/:id` | Khusus admin: mengubah donat |

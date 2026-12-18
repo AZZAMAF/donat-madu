@@ -303,3 +303,51 @@ describe('donat terlaris per produk', () => {
     assert.ok(summary.bestSellers.every((item) => !item.name.startsWith('Donat Lama ')))
   })
 })
+
+describe('pencarian nomor HP', () => {
+  test('0812, +62 812, dan 0812-xxx saling cocok', async () => {
+    const tail = String(Date.now()).slice(-7)
+    const result = await request('POST', '/api/orders', {
+      user: buyer,
+      body: { customerName: 'Pembeli HP', customerPhone: '+62 812-' + tail, deliveryMethod: 'ambil', paymentMethod: 'cod', items: [{ id: productId, quantity: 1 }] },
+    })
+    assert.equal(result.status, 201, JSON.stringify(result.body))
+    const code = result.body.order.order_code
+    for (const query of ['0812' + tail, '+62812' + tail, '62 812 ' + tail, tail]) {
+      const page = await getPage('q=' + encodeURIComponent(query))
+      assert.deepEqual(page.body.orders.map((order) => order.order_code), [code], query)
+    }
+  })
+
+  test('teks yang ada hurufnya tidak dianggap nomor HP', async () => {
+    const page = await getPage('q=' + encodeURIComponent('abc 0812'))
+    assert.equal(page.status, 200)
+  })
+})
+
+describe('rentang waktu memakai hari kalender Jakarta', () => {
+  // Awal hari (00.00 WIB) days hari yang lalu, ditambah menit.
+  const atJakartaDayStart = (orderCode, days, minutes) =>
+    pool.query(
+      `UPDATE orders SET created_at = (date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') - make_interval(days => $2))
+         AT TIME ZONE 'Asia/Jakarta' + make_interval(mins => $3) WHERE order_code = $1`,
+      [orderCode, days, minutes]
+    )
+  const totalOrders = async (range) => (await request('GET', '/api/admin/summary?range=' + range, { user: admin })).body.totalOrders
+
+  test('7 hari = hari ini + 6 hari sebelumnya, mulai 00.00 WIB', async () => {
+    const before = await totalOrders('7-hari')
+    const inside = await placeOrder('cod')
+    await atJakartaDayStart(inside.order_code, 6, 1) // 00.01 WIB, 6 hari lalu: masuk
+    const outside = await placeOrder('cod')
+    await atJakartaDayStart(outside.order_code, 6, -1) // 23.59 WIB, 7 hari lalu: tidak masuk
+    assert.equal((await totalOrders('7-hari')) - before, 1)
+  })
+
+  test('hari ini dimulai 00.00 WIB', async () => {
+    const before = await totalOrders('hari-ini')
+    const yesterday = await placeOrder('cod')
+    await atJakartaDayStart(yesterday.order_code, 0, -1) // 23.59 WIB kemarin
+    assert.equal((await totalOrders('hari-ini')) - before, 0)
+  })
+})
