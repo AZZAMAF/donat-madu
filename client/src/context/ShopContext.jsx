@@ -508,7 +508,8 @@ export function ShopProvider({ children }) {
       }
       const changes = { paymentStatus: data.status }
       // Pesanan yang sudah batal di database juga harus tampil batal di halaman lain.
-      if (data.status === 'cancelled') {
+      // Pembayaran yang kedaluwarsa atau gagal ikut membatalkan pesanan di server (lihat updatePaymentStatus).
+      if (data.status === 'cancelled' || data.status === 'expired' || data.status === 'failed') {
         changes.status = 'Dibatalkan'
       }
       setOrders((current) => current.map((o) => (o.id === id ? { ...o, ...changes } : o)))

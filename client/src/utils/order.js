@@ -112,6 +112,11 @@ export const PAYMENT_STATUS_TEXT = {
 export function getOrderStatusText(order) {
   // COD dibayar di tempat, jadi tidak punya status pembayaran.
   if (order.payment === 'cod') return order.status
+  // Pesanan yang dibatalkan otomatis karena tidak dibayar tepat waktu atau pembayarannya gagal
+  // ditulis sesuai penyebabnya, supaya pembeli tahu kenapa pesanannya batal.
+  if (order.status === 'Dibatalkan' && (order.paymentStatus === 'expired' || order.paymentStatus === 'failed')) {
+    return PAYMENT_STATUS_TEXT[order.paymentStatus]
+  }
   // Kalau admin sudah memproses atau pesanan dibatalkan, status itu yang lebih penting.
   if (order.status !== 'Menunggu Konfirmasi') return order.status
   return PAYMENT_STATUS_TEXT[order.paymentStatus] ?? order.status

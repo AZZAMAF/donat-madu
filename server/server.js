@@ -3,7 +3,7 @@ import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
 import { auth } from './auth.js'
-import { CLIENT_URL } from './config.js'
+import { CLIENT_URL, PAYMENT_DEADLINE_HOURS } from './config.js'
 import pool from './db.js'
 import { SHIPPING_FEE, VOUCHERS, calculateDiscount, isVoucherActive } from './vouchers.js'
 import { cancelPayment, createPayment, getPaymentStatus, simulatePayment, verifyCallback } from './payment-gateway.js'
@@ -84,8 +84,13 @@ async function updatePaymentStatus(order) {
 
   // Syarat status = 'pending' menjaga status yang sudah selesai tidak tertimpa
   // kalau ada dua request yang berjalan bersamaan.
+  // Pembayaran yang kedaluwarsa atau gagal tidak bisa diulang, jadi pesanannya ikut dibatalkan.
+  // Tanpa ini, pesanan itu tetap "Menunggu Konfirmasi" selamanya di dashboard admin.
   await pool.query(
-    `UPDATE orders SET status = $1, payment_type = $2, paid_at = $3
+    `UPDATE orders
+     SET status = $1, payment_type = $2, paid_at = $3,
+         fulfillment_status = CASE WHEN $1 IN ('expired', 'failed') AND fulfillment_status = 'menunggu'
+                                   THEN 'dibatalkan' ELSE fulfillment_status END
      WHERE id = $4 AND status = 'pending'`,
     [payment.status, paymentType, paidAt, order.id]
   )
@@ -93,6 +98,61 @@ async function updatePaymentStatus(order) {
   // Dibaca lagi dari database, supaya hasilnya pasti status yang tersimpan.
   const result = await pool.query('SELECT status FROM orders WHERE id = $1', [order.id])
   return result.rows[0].status
+}
+
+// Membatalkan pesanan online yang tidak dibayar sampai lewat batas waktu (PAYMENT_DEADLINE_HOURS).
+// Dipanggil sebelum daftar pesanan dibaca, sebelum membuka pembayaran, dan setiap 10 menit,
+// karena tidak ada kabar dari gateway kalau pembeli diam saja. Hasilnya jumlah pesanan yang dibatalkan.
+// Semua UPDATE memakai syarat status = 'pending', jadi aman kalau berjalan bersamaan dengan request lain.
+async function expireOldOrders() {
+  let total = 0
+
+  // 1. Pesanan yang link bayarnya tidak pernah dibuka: tidak ada pembayaran di gateway, jadi diputuskan di sini.
+  const withoutLink = await pool.query(
+    `UPDATE orders SET status = 'expired', fulfillment_status = 'dibatalkan'
+     WHERE payment_method <> 'cod' AND status = 'pending' AND payment_id IS NULL
+       AND fulfillment_status = 'menunggu'
+       AND created_at <= now() - make_interval(hours => $1)`,
+    [PAYMENT_DEADLINE_HOURS]
+  )
+  total = total + withoutLink.rowCount
+
+  // 2. Pesanan yang link bayarnya sudah dibuka: gateway yang memutuskan, karena pembeli mungkin
+  //    sudah membayar tepat sebelum batas waktu tapi kabarnya belum sampai.
+  const withLink = await pool.query(
+    `SELECT * FROM orders
+     WHERE payment_method <> 'cod' AND status = 'pending' AND payment_id IS NOT NULL
+       AND created_at <= now() - make_interval(hours => $1)`,
+    [PAYMENT_DEADLINE_HOURS]
+  )
+  for (const order of withLink.rows) {
+    // Satu pesanan yang bermasalah (misalnya data gateway tidak cocok) tidak boleh menghentikan pesanan lain.
+    try {
+      const status = await updatePaymentStatus(order)
+      if (status !== 'pending' && status !== 'paid') total = total + 1
+    } catch (error) {
+      console.error('Gagal mengecek pembayaran ' + order.order_code + ':', error.message)
+    }
+  }
+
+  // 3. Pesanan lama yang sudah kedaluwarsa atau gagal sebelum aturan ini ada, tapi masih "menunggu".
+  const leftover = await pool.query(
+    `UPDATE orders SET fulfillment_status = 'dibatalkan'
+     WHERE status IN ('expired', 'failed') AND fulfillment_status = 'menunggu'`
+  )
+  total = total + leftover.rowCount
+  return total
+}
+
+// Menjalankan expireOldOrders tanpa menggagalkan request kalau ada error.
+// Daftar pesanan tetap dikirim walaupun pembersihan gagal; error-nya cukup dicetak di terminal.
+async function tryExpireOldOrders() {
+  try {
+    return await expireOldOrders()
+  } catch (error) {
+    console.error('Gagal membatalkan pesanan kedaluwarsa:', error)
+    return 0
+  }
 }
 
 // Status pesanan yang boleh dipilih admin, sama dengan CHECK di schema.sql.
@@ -328,6 +388,7 @@ app.get('/api/my-orders', async (req, res) => {
       return res.status(401).json({ message: 'Kamu harus masuk dulu untuk melihat pesanan.' })
     }
 
+    await tryExpireOldOrders()
     const orders = await loadOrders('WHERE orders.user_id = $1', [session.user.id])
     res.json({ orders: orders })
   } catch (error) {
@@ -384,6 +445,8 @@ app.post('/api/orders/:orderCode/pay', async (req, res) => {
     }
 
     // 2. Ambil pesanan. user_id ikut dicek, jadi pesanan milik orang lain dianggap tidak ada (404).
+    //    Pesanan yang lewat batas waktu dibatalkan dulu, supaya tidak bisa dibuka link bayarnya.
+    await tryExpireOldOrders()
     const orderResult = await pool.query(
       'SELECT * FROM orders WHERE order_code = $1 AND user_id = $2',
       [orderCode, session.user.id]
@@ -445,7 +508,9 @@ app.post('/api/orders/:orderCode/check-payment', async (req, res) => {
       return res.status(401).json({ message: 'Kamu harus masuk dulu untuk melihat pesanan.' })
     }
 
-    // 2. Ambil pesanan milik user ini.
+    // 2. Ambil pesanan milik user ini. Pesanan yang lewat batas waktu dibatalkan dulu,
+    //    termasuk yang link bayarnya belum pernah dibuka (gateway tidak tahu tentang pesanan itu).
+    await tryExpireOldOrders()
     const orderResult = await pool.query(
       'SELECT * FROM orders WHERE order_code = $1 AND user_id = $2',
       [orderCode, session.user.id]
@@ -885,6 +950,7 @@ async function readProductInput(body) {
 // GET /api/admin/orders: semua pesanan dari semua pembeli, untuk tab Pesanan dan Ringkasan.
 app.get('/api/admin/orders', async (req, res) => {
   try {
+    await tryExpireOldOrders()
     const orders = await loadOrders('', [])
     res.json({ orders: orders })
   } catch (error) {
@@ -1032,6 +1098,10 @@ app.delete('/api/admin/menu/:id', async (req, res) => {
     res.status(500).json({ message: 'Produk gagal dihapus. Coba lagi.' })
   }
 })
+
+// Pembersihan pertama saat server menyala, lalu setiap 10 menit.
+tryExpireOldOrders()
+setInterval(tryExpireOldOrders, 10 * 60 * 1000)
 
 app.listen(PORT, () => {
   console.log('Server jalan di http://localhost:' + PORT)

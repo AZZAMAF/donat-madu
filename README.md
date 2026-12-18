@@ -125,6 +125,14 @@ cd server
 npm test
 ```
 
+Cara yang lebih singkat: `scripts/cek.sh` dari folder project. Script ini hanya menampilkan ringkasan dan tes yang gagal, lalu menyimpan log lengkap di `/tmp/madu-donut-cek/`.
+
+```bash
+scripts/cek.sh                # semua tes + build client
+scripts/cek.sh kedaluwarsa    # satu fitur saja (nama file di server/test tanpa .test.js)
+scripts/cek.sh --list         # daftar nama tes
+```
+
 Nama database diambil dari `DATABASE_URL` di `.env`, dengan nama database diganti menjadi `donat_madu_test`. Kalau alamatnya berbeda, isi `TEST_DATABASE_URL`. Tes menolak jalan kalau nama databasenya tidak berakhiran `_test`, karena tes membuat dan menghapus data. Yang dihapus hanya data buatan tes sendiri.
 
 Kalau server tidak berjalan di `http://localhost:3001`, salin `client/.env.example` menjadi `client/.env` lalu isi `VITE_API_URL`.
@@ -217,9 +225,9 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 |---|---|---|
 | `pending` | Menunggu Pembayaran (COD: Menunggu Konfirmasi) | Belum dibayar |
 | `paid` | Lunas | Sudah dibayar |
-| `failed` | Gagal | Pembayaran gagal, tidak bisa diulang |
-| `expired` | Kedaluwarsa | Lewat 24 jam, tidak bisa dibayar lagi |
-| `cancelled` | Dibatalkan | Dibatalkan pembeli sebelum dibayar, link bayarnya ikut mati |
+| `failed` | Gagal | Pembayaran gagal, tidak bisa diulang. Pesanan otomatis dibatalkan |
+| `expired` | Kedaluwarsa | Tidak dibayar dalam 24 jam sejak pesanan dibuat. Pesanan otomatis dibatalkan |
+| `cancelled` | Dibatalkan | Dibatalkan pembeli atau admin sebelum dibayar, link bayarnya ikut mati |
 
 - **Kenapa status dicek ulang setelah callback?** Isi callback bisa dipalsukan. Yang dipercaya hanya jawaban gateway saat server bertanya sendiri.
 - **Kenapa membuka halaman sukses tidak membuat pesanan lunas?** Siapa pun bisa mengetik alamatnya. Statusnya selalu dibaca dari server.
@@ -245,7 +253,7 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | `orders` | Satu baris per checkout. `user_id` berisi id pembeli (NULL untuk pesanan sebelum ada login), `status` awalnya `pending`. Kolom `payment_id`, `payment_url`, `payment_type`, dan `paid_at` berisi data pembayaran (NULL untuk COD). `fulfillment_status` adalah status yang diatur admin: `menunggu`, `diproses`, `dikirim`, `selesai`, atau `dibatalkan` |
 | `order_items` | Donat di dalam tiap pesanan |
 | `addresses` | Alamat tersimpan, maksimal 10 per akun. Database menolak kalau satu akun punya dua alamat utama |
-| `fake_payments` | Data milik payment gateway simulasi: jumlah, status, dan batas waktu 24 jam |
+| `fake_payments` | Data milik payment gateway simulasi: jumlah, status, dan batas waktu bayar (24 jam sejak pesanan dibuat) |
 
 ## Endpoint
 
@@ -300,6 +308,7 @@ Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersim
 - Pesanan yang dibuat sebelum ada login tidak punya pemilik di database, jadi tidak bisa dibatalkan atau dibayar.
 - Aturan voucher dan ongkir ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya. `npm test` gagal kalau keduanya berbeda.
 - Voucher hanya berlaku sampai tanggal `validUntil` (jam Jakarta), dicek di client dan server. Semua voucher sekarang berakhir 31 Desember 2026. Perpanjang tanggalnya di kedua file kalau promo masih jalan.
+- Pesanan online yang tidak dibayar dalam 24 jam sejak dibuat, atau yang pembayarannya gagal, otomatis dibatalkan. Batasnya diatur di `PAYMENT_DEADLINE_HOURS` (`server/config.js`). Pengecekannya berjalan saat server menyala, setiap 10 menit, dan saat daftar pesanan atau halaman bayar dibuka. Pesanan COD tidak ikut dibatalkan.
 - Pesanan online baru bisa diubah ke Diproses, Dikirim, atau Selesai setelah lunas. COD bisa langsung diproses.
 - "Pendapatan" di dashboard hanya menghitung pesanan online yang lunas dan COD yang sudah Selesai.
 - Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Hitungannya disimpan di memori server, jadi ulang dari nol saat server di-restart.
