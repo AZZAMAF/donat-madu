@@ -1,4 +1,4 @@
-import { SHIPPING_FEE, VOUCHERS } from '../data/vouchers'
+import { SHIPPING_FEE, VOUCHERS } from '../data/vouchers.js'
 
 export function findVoucher(code) {
   if (!code) return null

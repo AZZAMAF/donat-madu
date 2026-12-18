@@ -29,7 +29,7 @@ const { default: pool } = await import('../db.js')
 const { auth } = await import('../auth.js')
 export { pool }
 
-// Menambah kolom dan tabel baru kalau database tes dibuat sebelum ada add-admin.sql dan add-addresses.sql.
+// Menambah kolom, tabel, dan index baru kalau database tes dibuat sebelum file-file add-*.sql ada.
 async function migrate() {
   const columnResult = await pool.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'orders' AND column_name = 'fulfillment_status'")
   if (columnResult.rowCount === 0) {
@@ -39,6 +39,8 @@ async function migrate() {
   if (!tableResult.rows[0].name) {
     await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-addresses.sql'), 'utf8'))
   }
+  // add-indexes.sql aman dijalankan berkali-kali, jadi selalu dijalankan.
+  await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-indexes.sql'), 'utf8'))
 }
 
 let serverProcess = null
