@@ -9,7 +9,8 @@ import { getFulfillmentCode, toClientOrder } from '../utils/order'
 //
 // Yang dari database (lewat server): daftar menu, login, pesanan, pembayaran, pembatalan,
 // serta edit produk dan ubah status pesanan oleh admin.
-// Yang masih simulasi di localStorage: alamat dan edit data diri.
+// Alamat tersimpan dan data diri juga di database.
+// Yang tetap di localStorage (tidak perlu login): keranjang, wishlist, dan voucher yang dipilih.
 //
 // useLocalStorage dipakai seperti useState, tapi isinya tidak hilang saat halaman di-refresh.
 const ShopContext = createContext(null)
@@ -68,13 +69,13 @@ export function ShopProvider({ children }) {
   // [products]: fungsi ini dibuat ulang hanya saat daftar produk berubah.
   const getProduct = useCallback((id) => products.find((p) => p.id === Number(id)), [products])
 
-  // Mengirim request admin ke server, lalu membaca jawabannya.
+  // Mengirim request yang butuh login ke server, lalu membaca jawabannya.
   // Hasilnya { ok: true, data } kalau berhasil, atau { ok: false, message } kalau gagal.
-  const adminRequest = async (path, method, body) => {
+  const apiRequest = async (path, method, body) => {
     try {
-      const response = await fetch(`${API_URL}/api/admin${path}`, {
+      const response = await fetch(`${API_URL}${path}`, {
         method: method,
-        // Cookie login harus ikut, karena server mengecek role admin dari session.
+        // Cookie login harus ikut, karena server mengecek akun (dan role admin) dari session.
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined,
@@ -85,10 +86,12 @@ export function ShopProvider({ children }) {
       }
       return { ok: true, data: data }
     } catch (fetchError) {
-      console.error('Request admin gagal:', fetchError)
+      console.error('Request gagal:', path, fetchError)
       return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
     }
   }
+  // Request ke /api/admin/..., hanya berhasil kalau akunnya admin.
+  const adminRequest = (path, method, body) => apiRequest(`/api/admin${path}`, method, body)
 
   // Admin menyimpan produk ke database. Ada id = edit, tanpa id = produk baru.
   // Setelah berhasil, menu diambil ulang supaya toko dan dashboard memakai data terbaru.
@@ -183,18 +186,48 @@ export function ShopProvider({ children }) {
   // true selama kita belum tahu apakah pengunjung sudah login. Dipakai App.jsx supaya
   // halaman profil tidak langsung melempar ke login saat di-refresh.
   const [isSessionLoading, setIsSessionLoading] = useState(true)
-  // Alamat dan perubahan data diri, masih simulasi di browser ini.
-  // Dipisah per email, contoh: { 'budi@example.com': { phone: '0812...', addresses: [] } }.
-  const [profiles, setProfiles] = useLocalStorage(STORAGE_KEYS.profiles, {})
+  // Alamat tersimpan milik akun yang sedang login, dari database. Alamat utama paling depan.
+  const [addresses, setAddresses] = useState([])
+  // true selama alamat masih diambil, supaya form checkout tidak terisi kosong saat di-refresh.
+  const [isAddressesLoading, setIsAddressesLoading] = useState(true)
   // Email terakhir yang dipakai masuk, untuk mengisi form login otomatis.
   const [lastEmail, setLastEmail] = useLocalStorage(STORAGE_KEYS.lastEmail, '')
 
-  // Akun yang dipakai semua halaman: data dari server ditambah data profil di browser ini.
+  // Akun yang dipakai semua halaman: data dari server ditambah alamat tersimpannya.
   let user = null
   if (account) {
-    // role ditulis paling akhir supaya selalu memakai role dari server.
-    user = { ...account, ...profiles[account.email], role: account.role }
+    user = { ...account, addresses: addresses }
   }
+
+  // Mengambil alamat setiap kali akun berganti (login, logout, atau selesai membaca session).
+  // Kapan jalan: setelah session selesai dibaca, lalu setiap kali email akun berubah.
+  // Arti dependency array [addressOwner, isSessionLoading]: tidak diulang saat state lain berubah.
+  const addressOwner = account?.email ?? null
+  useEffect(() => {
+    if (isSessionLoading) return
+    if (!addressOwner) {
+      setAddresses([])
+      setIsAddressesLoading(false)
+      return
+    }
+    // ignore menjadi true kalau akun sudah berganti sebelum fetch selesai.
+    let ignore = false
+    const loadAddresses = async () => {
+      setIsAddressesLoading(true)
+      try {
+        const response = await fetch(`${API_URL}/api/addresses`, { credentials: 'include' })
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.message)
+        if (!ignore) setAddresses(data.addresses)
+      } catch (fetchError) {
+        console.error('Gagal memuat alamat:', fetchError)
+      } finally {
+        if (!ignore) setIsAddressesLoading(false)
+      }
+    }
+    loadAddresses()
+    return () => { ignore = true }
+  }, [addressOwner, isSessionLoading])
 
   // Menanyakan ke server: "cookie ini milik siapa?", supaya tetap login setelah refresh.
   // Kapan jalan: satu kali, setelah tampilan pertama muncul.
@@ -205,9 +238,10 @@ export function ShopProvider({ children }) {
       localStorage.removeItem('madu_donat_users')
       localStorage.removeItem('madu_donat_session')
       localStorage.removeItem('madu_donat_remember')
-      // Salinan pesanan dan produk editan admin versi lama. Sekarang keduanya dibaca dari database.
+      // Salinan pesanan, produk editan admin, dan alamat versi lama. Sekarang semuanya dibaca dari database.
       localStorage.removeItem(STORAGE_KEYS.oldOrders)
       localStorage.removeItem(STORAGE_KEYS.oldProducts)
+      localStorage.removeItem(STORAGE_KEYS.oldProfiles)
 
       try {
         // data bernilai null kalau belum login.
@@ -294,32 +328,46 @@ export function ShopProvider({ children }) {
     }
   }
 
-  // Mengubah data diri atau alamat (simulasi, hanya di browser ini, tabel user tidak berubah).
-  const updateProfile = (changes) => {
-    setProfiles({ ...profiles, [account.email]: { ...profiles[account.email], ...changes } })
+  // Mengubah nama dan nomor HP di tabel user lewat Better Auth (POST /api/auth/update-user).
+  // Email dan role tidak bisa diubah dari sini: Better Auth menolak email, dan role dikunci di auth.js.
+  // Hasilnya { ok: true } kalau berhasil, atau { ok: false, message } kalau gagal.
+  const updateProfile = async ({ name, phone }) => {
+    try {
+      const { error: authError } = await authClient.updateUser({ name: name, phone: phone })
+      if (authError) {
+        return { ok: false, message: authError.message || 'Data diri gagal disimpan. Coba lagi.' }
+      }
+      setAccount((current) => ({ ...current, name: name, phone: phone }))
+      return { ok: true }
+    } catch (networkError) {
+      console.error('Gagal menyimpan data diri:', networkError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
   }
 
   // --- ALAMAT TERSIMPAN (milik user yang sedang masuk) ---
-  // Menambah atau mengedit alamat. Hanya satu alamat yang boleh menjadi alamat utama.
+  // Semua aturan alamat utama ada di server. Setiap jawaban server berisi daftar alamat terbaru,
+  // jadi layar cukup mengganti daftarnya dengan jawaban itu.
+  const changeAddresses = async (path, method, body) => {
+    const result = await apiRequest(`/api/addresses${path}`, method, body)
+    if (result.ok) setAddresses(result.data.addresses)
+    return result
+  }
+  // Menambah alamat (tanpa id) atau mengubah alamat (dengan id).
   const saveAddress = (address) => {
-    const list = user.addresses ?? []
-    const saved = address.id ? address : { ...address, id: Date.now(), isDefault: address.isDefault || list.length === 0 }
-    let next = address.id ? list.map((a) => (a.id === saved.id ? saved : a)) : [...list, saved]
-    if (saved.isDefault) next = next.map((a) => ({ ...a, isDefault: a.id === saved.id }))
-    const main = next.find((a) => a.isDefault)
-    updateProfile({ addresses: next, address: main?.address ?? user.address })
+    const body = {
+      label: address.label,
+      recipient: address.recipient,
+      phone: address.phone,
+      address: address.address,
+      isDefault: address.isDefault,
+    }
+    return address.id ? changeAddresses(`/${address.id}`, 'PUT', body) : changeAddresses('', 'POST', body)
   }
-  // Menghapus alamat. Kalau alamat utama yang dihapus, alamat pertama yang tersisa menggantikannya.
-  const deleteAddress = (id) => {
-    let next = (user.addresses ?? []).filter((a) => a.id !== id)
-    if (next.length && !next.some((a) => a.isDefault)) next = next.map((a, i) => ({ ...a, isDefault: i === 0 }))
-    updateProfile({ addresses: next, address: next.find((a) => a.isDefault)?.address ?? '' })
-  }
+  // Menghapus alamat. Kalau alamat utama yang dihapus, server memilih alamat paling lama sebagai penggantinya.
+  const deleteAddress = (id) => changeAddresses(`/${id}`, 'DELETE')
   // Menjadikan satu alamat sebagai alamat utama.
-  const setDefaultAddress = (id) => {
-    const next = (user.addresses ?? []).map((a) => ({ ...a, isDefault: a.id === id }))
-    updateProfile({ addresses: next, address: next.find((a) => a.isDefault)?.address ?? '' })
-  }
+  const setDefaultAddress = (id) => changeAddresses(`/${id}/default`, 'POST')
 
   // --- PESANAN ---
   // Pesanan milik akun yang sedang login, dari database. Dipakai halaman sukses dan riwayat profil.
@@ -532,7 +580,7 @@ export function ShopProvider({ children }) {
     cart, isCartOpen, setIsCartOpen, addToCart, removeFromCart, changeQty, clearCart, totalQty,
     voucherCode, setVoucherCode,
     wishlist, isWishlisted, toggleWishlist,
-    user, isSessionLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
+    user, isSessionLoading, isAddressesLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
     orders, isOrdersLoading, placeOrder, checkPayment, getPaymentUrl, payOrder, cancelOrder, getOrder,
     adminOrders, loadAdminOrders, updateOrderStatus,
     toast, showToast,

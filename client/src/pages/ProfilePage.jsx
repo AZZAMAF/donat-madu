@@ -221,19 +221,33 @@ function AddressTab() {
   const [form, setForm] = useState(null)
   // Pesan error form alamat. '' artinya tidak ada.
   const [error, setError] = useState('')
+  // true selama alamat sedang disimpan ke server, supaya tombol tidak diklik dua kali.
+  const [isSaving, setIsSaving] = useState(false)
 
   const open = (address) => {
     setError('')
     setForm(address ? { ...address } : { ...EMPTY_ADDRESS, recipient: user.name, phone: user.phone ?? '' })
   }
 
-  const submit = (event) => {
+  // async karena alamat disimpan ke database. Server juga mengecek isinya.
+  const submit = async (event) => {
     event.preventDefault()
     if (form.recipient.trim().length < 2) return setError('Nama penerima wajib diisi.')
     if (form.address.trim().length < 10) return setError('Alamat minimal 10 karakter.')
-    saveAddress({ ...form, recipient: form.recipient.trim(), phone: form.phone.trim(), address: form.address.trim() })
+    setIsSaving(true)
+    const result = await saveAddress({ ...form, recipient: form.recipient.trim(), phone: form.phone.trim(), address: form.address.trim() })
+    setIsSaving(false)
+    if (!result.ok) return setError(result.message)
     showToast('Alamat disimpan')
     setForm(null)
+  }
+
+  // Hapus dan ganti alamat utama cukup menampilkan notifikasi kalau gagal.
+  const runAction = async (action, successMessage) => {
+    setIsSaving(true)
+    const result = await action()
+    setIsSaving(false)
+    showToast(result.ok ? successMessage : result.message)
   }
 
   return (
@@ -262,7 +276,7 @@ function AddressTab() {
           </label>
           {error && <p role="alert" className="text-sm text-accent-red sm:col-span-2">{error}</p>}
           <div className="flex gap-2 sm:col-span-2">
-            <button type="submit" className="rounded-full bg-neutral-dark px-6 py-2.5 font-semibold text-white hover:bg-accent-dark">Simpan</button>
+            <button type="submit" disabled={isSaving} className="rounded-full bg-neutral-dark px-6 py-2.5 font-semibold text-white hover:bg-accent-dark disabled:opacity-60">{isSaving ? 'Menyimpan...' : 'Simpan'}</button>
             <button type="button" onClick={() => setForm(null)} className="rounded-full border border-neutral-dark/30 px-6 py-2.5 font-semibold text-neutral-dark">Batal</button>
           </div>
         </form>
@@ -282,8 +296,8 @@ function AddressTab() {
               <p className="mb-4 text-sm text-neutral-dark/65">{a.address}</p>
               <div className="mt-auto flex flex-wrap gap-3 text-sm font-semibold">
                 <button type="button" onClick={() => open(a)} className="text-accent-dark hover:underline">Ubah</button>
-                {!a.isDefault && <button type="button" onClick={() => setDefaultAddress(a.id)} className="text-neutral-dark/70 hover:underline">Jadikan utama</button>}
-                <button type="button" onClick={() => deleteAddress(a.id)} className="text-accent-red hover:underline">Hapus</button>
+                {!a.isDefault && <button type="button" disabled={isSaving} onClick={() => runAction(() => setDefaultAddress(a.id), 'Alamat utama diganti')} className="text-neutral-dark/70 hover:underline disabled:opacity-60">Jadikan utama</button>}
+                <button type="button" disabled={isSaving} onClick={() => runAction(() => deleteAddress(a.id), 'Alamat dihapus')} className="text-accent-red hover:underline disabled:opacity-60">Hapus</button>
               </div>
             </li>
           ))}
@@ -297,11 +311,20 @@ function AccountTab() {
   const { user, updateProfile, showToast } = useShop()
   // Isi form data diri, awalnya dari akun yang sedang masuk.
   const [form, setForm] = useState({ name: user.name, phone: user.phone ?? '' })
+  // Pesan error form data diri. '' artinya tidak ada.
+  const [error, setError] = useState('')
+  // true selama data diri sedang disimpan ke server.
+  const [isSaving, setIsSaving] = useState(false)
 
-  const save = (event) => {
+  // async karena nama dan nomor HP disimpan ke tabel user lewat Better Auth.
+  const save = async (event) => {
     event.preventDefault()
-    if (form.name.trim().length < 2) return
-    updateProfile({ name: form.name.trim(), phone: form.phone.trim() })
+    if (form.name.trim().length < 2) return setError('Nama minimal 2 karakter.')
+    setError('')
+    setIsSaving(true)
+    const result = await updateProfile({ name: form.name.trim(), phone: form.phone.trim() })
+    setIsSaving(false)
+    if (!result.ok) return setError(result.message)
     showToast('Data diri disimpan')
   }
 
@@ -315,8 +338,9 @@ function AccountTab() {
         <p className="text-xs text-neutral-dark/55 sm:col-span-2">
           {user.provider === 'google' ? 'Akun ini terhubung dengan Google, foto profil diambil dari Google.' : 'Email dipakai untuk masuk dan tidak bisa diubah.'}
         </p>
+        {error && <p role="alert" className="text-sm text-accent-red sm:col-span-2">{error}</p>}
         <div className="sm:col-span-2">
-          <button type="submit" className="rounded-full bg-neutral-dark px-6 py-2.5 font-semibold text-white hover:bg-choco-dark">Simpan Perubahan</button>
+          <button type="submit" disabled={isSaving} className="rounded-full bg-neutral-dark px-6 py-2.5 font-semibold text-white hover:bg-choco-dark disabled:opacity-60">{isSaving ? 'Menyimpan...' : 'Simpan Perubahan'}</button>
         </div>
       </form>
     </section>

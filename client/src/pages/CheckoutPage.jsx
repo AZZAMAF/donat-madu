@@ -20,7 +20,7 @@ export default function CheckoutPage() {
   const [form, setForm] = useState({
     name: mainAddress?.recipient ?? user?.name ?? '',
     phone: mainAddress?.phone || user?.phone || '',
-    address: mainAddress?.address ?? user?.address ?? '',
+    address: mainAddress?.address ?? '',
     note: '',
     delivery: 'antar',
     payment: 'cod',
