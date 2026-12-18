@@ -22,7 +22,10 @@ CREATE TABLE menu_items (
   category_id INTEGER NOT NULL REFERENCES categories (id),
   image       TEXT NOT NULL,
   -- Urutan tampil di halaman. Tidak memakai id karena urutan menu tidak sama dengan urutan id.
-  sort_order  INTEGER NOT NULL
+  sort_order  INTEGER NOT NULL,
+  -- false artinya produk sudah dihapus admin. Barisnya tidak dihapus sungguhan,
+  -- karena order_items pesanan lama masih menunjuk ke produk ini.
+  is_active   BOOLEAN NOT NULL DEFAULT true
 );
 
 -- Satu baris = satu kali checkout.
@@ -47,9 +50,13 @@ CREATE TABLE orders (
   voucher_code     TEXT,
   total            INTEGER NOT NULL CHECK (total >= 0),
   -- Status pembayaran: pending (belum dibayar), paid (lunas), expired (waktu habis), failed (gagal),
-  -- cancelled (dibatalkan pembeli).
+  -- cancelled (dibatalkan pembeli atau admin sebelum dibayar).
   -- Pesanan baru selalu 'pending'. Pesanan COD tetap 'pending' karena dibayar langsung ke kurir atau toko.
   status           TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'expired', 'failed', 'cancelled')),
+  -- Status pesanan yang diatur admin: menunggu (konfirmasi), diproses, dikirim, selesai, dibatalkan.
+  -- Terpisah dari status di atas, karena status di atas adalah status pembayaran.
+  fulfillment_status TEXT NOT NULL DEFAULT 'menunggu'
+                   CHECK (fulfillment_status IN ('menunggu', 'diproses', 'dikirim', 'selesai', 'dibatalkan')),
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   -- Empat kolom ini NULL sampai pembeli membuka pembayaran online. Untuk COD selalu NULL.
   -- Nomor pembayaran dari payment gateway, dipakai untuk menanyakan statusnya.
