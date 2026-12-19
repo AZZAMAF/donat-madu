@@ -148,6 +148,8 @@ scripts/cek.sh --list         # daftar nama tes
 
 `ui-admin` menguji dashboard admin di browser sungguhan. Tes ini menyalakan Vite di port 5199 dan butuh Google Chrome atau Chromium (atur `CHROME_PATH` kalau lokasinya berbeda). Kalau browser tidak ditemukan, tes ini dilewati.
 
+`ui-pembeli` menguji alur pembeli di browser: checkout transfer sampai lunas, checkout COD lalu dibatalkan dari profil, dan ubah data diri. Tes ini menyalakan Vite di port 5198, dengan syarat browser yang sama seperti `ui-admin`.
+
 **Pencarian pesanan lebih cepat dengan `pg_trgm`.** `add-indexes.sql` membuat index pencarian kalau extension `pg_trgm` tersedia (paket `postgresql-contrib`, contohnya `sudo dnf install postgresql-contrib`). Tanpa paket itu, file tetap berjalan dan pencarian tetap bekerja, hanya lebih lambat saat pesanan sudah puluhan ribu.
 
 Nama database diambil dari `DATABASE_URL` di `.env`, dengan nama database diganti menjadi `donat_madu_test`. Kalau alamatnya berbeda, isi `TEST_DATABASE_URL`. Tes menolak jalan kalau nama databasenya tidak berakhiran `_test`, karena tes membuat dan menghapus data. Yang dihapus hanya data buatan tes sendiri.
