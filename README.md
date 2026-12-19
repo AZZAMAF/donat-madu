@@ -5,6 +5,9 @@ Brand: Donat Madu, donat homemade dengan madu asli sebagai pemanis alami.
 - `client/`: frontend React (Vite)
 - `server/`: backend Express + PostgreSQL
 
+
+Mau menaruh website di internet (VPS, domain, HTTPS)? Lihat [DEPLOY.md](DEPLOY.md). Database bisa disiapkan dengan satu perintah: `node migrate.js` dari folder `server` (aman diulang).
+
 ## Menjalankan project
 
 Yang dibutuhkan: Node.js 22 dan PostgreSQL.

@@ -5,3 +5,4 @@ dist/
 .vscode/
 .taste-skill/
 graphify-out/
+.env.production

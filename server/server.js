@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import express from 'express'
 import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
@@ -2080,6 +2083,40 @@ app.post('/api/admin/menu/:id/restore', async (req, res) => {
     res.status(500).json({ message: 'Produk gagal dikembalikan. Coba lagi.' })
   }
 })
+
+// GET /api/health: dipakai hosting atau Docker untuk mengecek server dan database masih hidup.
+app.get('/api/health', async (req, res) => {
+  try {
+    await pool.query('SELECT 1')
+    res.json({ ok: true })
+  } catch (error) {
+    console.error('Cek kesehatan gagal:', error)
+    res.status(503).json({ ok: false })
+  }
+})
+
+// Alamat /api yang tidak ada menjawab JSON, bukan halaman website.
+app.use('/api', (req, res) => {
+  res.status(404).json({ message: 'Alamat API tidak ditemukan.' })
+})
+
+// ---- WEBSITE DI SERVER YANG SAMA (PRODUCTION) ----
+// Kalau CLIENT_DIST diisi (contoh: ../client/dist hasil npm run build), server ini juga mengirim website-nya,
+// jadi website dan API ada di satu alamat. Saat development, website tetap dijalankan Vite di port 5173.
+const CLIENT_DIST = process.env.CLIENT_DIST ? path.resolve(path.dirname(fileURLToPath(import.meta.url)), process.env.CLIENT_DIST) : null
+if (CLIENT_DIST) {
+  if (!fs.existsSync(path.join(CLIENT_DIST, 'index.html'))) {
+    throw new Error(`CLIENT_DIST tidak berisi index.html: ${CLIENT_DIST}. Jalankan npm run build di folder client dulu.`)
+  }
+  // File di /assets namanya berisi hash, jadi aman disimpan browser selama setahun.
+  app.use('/assets', express.static(path.join(CLIENT_DIST, 'assets'), { immutable: true, maxAge: '1y' }))
+  app.use(express.static(CLIENT_DIST, { index: false }))
+  // Alamat lain (/menu/3, /profil, ...) dijawab index.html, lalu React Router yang memilih halamannya.
+  app.get('/{*path}', (req, res) => {
+    res.setHeader('Cache-Control', 'no-cache')
+    res.sendFile(path.join(CLIENT_DIST, 'index.html'))
+  })
+}
 
 // Pembersihan pertama saat server menyala, lalu setiap 10 menit.
 tryExpireOldOrders()
