@@ -5,6 +5,9 @@ Brand: Donat Madu, donat homemade dengan madu asli sebagai pemanis alami.
 - `client/`: frontend React (Vite)
 - `server/`: backend Express + PostgreSQL
 
+
+Mau menaruh website di internet (VPS, domain, HTTPS)? Lihat [DEPLOY.md](DEPLOY.md). Database bisa disiapkan dengan satu perintah: `node migrate.js` dari folder `server` (aman diulang).
+
 ## Menjalankan project
 
 Yang dibutuhkan: Node.js 22 dan PostgreSQL.
@@ -109,6 +112,12 @@ psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON
 
 ```bash
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-saved-items.sql
+```
+
+**Semua database perlu menjalankan `add-reviews.sql`**, termasuk database baru setelah `schema.sql`. File ini membuat tabel `reviews` untuk ulasan donat, dan aman dijalankan berkali-kali.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-reviews.sql
 ```
 
 **Semua database** sebaiknya menjalankan `add-indexes.sql`, supaya daftar pesanan tetap cepat saat pesanannya sudah banyak. File ini aman dijalankan berkali-kali.
@@ -384,6 +393,8 @@ Produk, voucher, pesanan, status dari admin, alamat tersimpan, dan data diri sud
 
 - Keranjang dan wishlist: pengunjung yang belum masuk memakai `localStorage`. Saat masuk atau daftar, isi browser digabung ke akun (jumlah donat yang sama dijumlahkan, tabel `cart_items` dan `wishlist_items`), lalu setiap perubahan ikut disimpan ke akun. Akun yang sama di HP atau browser lain melihat isi yang sama. Setelah keluar, keranjang dan wishlist di browser dikosongkan, tapi isi akun tetap ada.
 - Voucher yang dipilih masih hanya di `localStorage`.
+- Ulasan donat (tabel `reviews`): pembeli yang punya pesanan **selesai** berisi donat itu bisa memberi 1 sampai 5 bintang dan komentar (boleh kosong, paling panjang 500 huruf) di halaman detail donat. Satu akun satu ulasan per donat, bisa diubah dan dihapus. Yang tampil ke pembeli lain hanya nama depan. Admin bisa menyembunyikan ulasan di tab **Ulasan**, dan ulasan tersembunyi tidak ikut rata-rata bintang. Ulasan yang diedit setelah disembunyikan tetap tersembunyi.
+- Laporan penjualan: tab **Laporan** di dashboard admin menampilkan pendapatan, jumlah pesanan, donat terjual, dan rata-rata per pesanan untuk rentang tanggal (paling panjang 366 hari, jam Jakarta), plus grafik per hari, penjualan per donat, dan cara bayar. Aturan pendapatannya sama dengan tab Ringkasan: COD yang selesai dan pesanan online yang lunas. Tombol **Unduh CSV** mengunduh satu baris per pesanan untuk dibuka di Excel (`GET /api/admin/report.csv`).
 
 - Login Google dan Midtrans baru aktif kalau kuncinya diisi di `.env`. Tanpa itu, tombol Google tidak tampil dan pembayaran memakai simulasi.
 - Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya dikembalikan toko di luar website, lalu admin menekan "Tandai sudah refund".

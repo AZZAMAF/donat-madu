@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import express from 'express'
 import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
@@ -16,6 +19,16 @@ const PORT = process.env.PORT || 3001
 // Browser memblokir request antar alamat yang berbeda (5173 ke 3001) kalau server tidak mengizinkan.
 // credentials: true mengizinkan browser ikut mengirim cookie login.
 app.use(cors({ origin: CLIENT_URL, credentials: true }))
+
+// Header keamanan untuk semua jawaban: browser tidak menebak jenis file, website tidak boleh dibuka di dalam
+// iframe situs lain (mencegah tombol dibajak lewat halaman palsu), dan alamat lengkap tidak dikirim ke situs lain.
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('X-Frame-Options', 'DENY')
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'")
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+  next()
+})
 
 // req.ip berisi IP asli pengunjung. Tanpa proxy (TRUST_PROXY kosong) isinya IP koneksi,
 // dan header X-Forwarded-For dari browser diabaikan. Dengan proxy, IP dibaca dari header yang ditulis proxy.
@@ -258,6 +271,23 @@ app.get('/api/vouchers', async (req, res) => {
   }
 })
 
+// GET /api/vouchers/:code/status: alasan sebuah kode tidak ada di daftar voucher toko.
+// Dipakai halaman keranjang supaya pembeli tahu voucher-nya sudah berakhir, bukan salah ketik.
+// status: 'aktif', 'berakhir' (lewat tanggal), 'nonaktif' (dihapus admin), atau 'tidak-ada'.
+app.get('/api/vouchers/:code/status', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM vouchers WHERE code = $1', [String(req.params.code).trim().toUpperCase()])
+    const row = result.rows[0]
+    let status = 'tidak-ada'
+    if (row && !row.is_active) status = 'nonaktif'
+    else if (row) status = isVoucherActive(toVoucher(row)) ? 'aktif' : 'berakhir'
+    res.json({ status: status })
+  } catch (error) {
+    console.error('Gagal mengecek voucher:', error)
+    res.status(500).json({ message: 'Gagal mengecek voucher.' })
+  }
+})
+
 // GET /api/menu: mengirim semua kategori dan donat untuk halaman toko.
 app.get('/api/menu', async (req, res) => {
   try {
@@ -268,9 +298,15 @@ app.get('/api/menu', async (req, res) => {
     // sedangkan frontend butuh nama kategorinya.
     const itemResult = await pool.query(
       `SELECT menu_items.id, menu_items.name, menu_items.description, menu_items.price,
-              categories.name AS category, menu_items.image, menu_items.stock
+              categories.name AS category, menu_items.image, menu_items.stock,
+              COALESCE(rating.average, 0)::float AS "ratingAverage", COALESCE(rating.total, 0)::int AS "ratingCount"
        FROM menu_items
        JOIN categories ON categories.id = menu_items.category_id
+       -- Rata-rata bintang dari ulasan yang tidak disembunyikan admin, dibulatkan 1 angka di belakang koma.
+       LEFT JOIN (
+         SELECT menu_item_id, ROUND(AVG(rating), 1) AS average, COUNT(*) AS total
+         FROM reviews WHERE NOT is_hidden GROUP BY menu_item_id
+       ) AS rating ON rating.menu_item_id = menu_items.id
        WHERE menu_items.is_active
        ORDER BY menu_items.sort_order`
     )
@@ -376,8 +412,14 @@ app.post('/api/orders', async (req, res) => {
     let discount = 0
     if (voucherCode) {
       const voucher = await findVoucher(client, voucherCode)
-      if (!voucher || !isVoucherActive(voucher) || subtotal < voucher.minSpend) {
-        return res.status(400).json({ message: 'Voucher tidak bisa dipakai untuk pesanan ini.' })
+      if (!voucher) {
+        return res.status(400).json({ message: `Voucher ${voucherCode} tidak ditemukan atau sudah tidak berlaku.` })
+      }
+      if (!isVoucherActive(voucher)) {
+        return res.status(400).json({ message: `Voucher ${voucher.code} sudah berakhir.` })
+      }
+      if (subtotal < voucher.minSpend) {
+        return res.status(400).json({ message: `Minimal belanja Rp ${voucher.minSpend.toLocaleString('id-ID')} untuk ${voucher.code}.` })
       }
       discount = calculateDiscount(voucher, subtotal, shippingFee)
     }
@@ -862,6 +904,135 @@ async function changeAddresses(userId, work) {
 
 app.use('/api/addresses', requireLogin)
 
+// ---- ULASAN DONAT ----
+// Siapa saja boleh membaca ulasan. Menulis ulasan hanya untuk pembeli yang pesanannya berisi donat itu
+// dan sudah ditandai "selesai" oleh admin, supaya ulasan berasal dari orang yang benar-benar membeli.
+
+// Nama yang ditampilkan di ulasan: kata pertama nama akun, supaya nama lengkap pembeli tidak terlihat orang lain.
+function reviewerName(fullName) {
+  return String(fullName || '').trim().split(/\s+/)[0] || 'Pembeli'
+}
+
+function toReview(row) {
+  return {
+    id: row.id,
+    name: reviewerName(row.user_name),
+    rating: row.rating,
+    comment: row.comment,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+// id donat dari alamat, atau null kalau bukan angka.
+function readMenuId(value) {
+  const id = Number(value)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+// true kalau akun ini punya pesanan selesai yang berisi donat ini.
+async function hasFinishedOrderWith(userId, menuItemId) {
+  const result = await pool.query(
+    `SELECT 1 FROM orders JOIN order_items ON order_items.order_id = orders.id
+     WHERE orders.user_id = $1 AND orders.fulfillment_status = 'selesai' AND order_items.menu_item_id = $2
+     LIMIT 1`,
+    [userId, menuItemId]
+  )
+  return result.rowCount > 0
+}
+
+// GET /api/menu/:id/reviews: ulasan terbaru satu donat (paling banyak 50), plus rata-rata dan jumlahnya.
+app.get('/api/menu/:id/reviews', async (req, res) => {
+  const menuItemId = readMenuId(req.params.id)
+  if (!menuItemId) return res.status(404).json({ message: 'Donat tidak ditemukan.' })
+  try {
+    const summary = await pool.query(
+      `SELECT COALESCE(ROUND(AVG(rating), 1), 0)::float AS average, COUNT(*)::int AS total
+       FROM reviews WHERE menu_item_id = $1 AND NOT is_hidden`,
+      [menuItemId]
+    )
+    const list = await pool.query(
+      `SELECT reviews.*, "user".name AS user_name
+       FROM reviews JOIN "user" ON "user".id = reviews.user_id
+       WHERE reviews.menu_item_id = $1 AND NOT reviews.is_hidden
+       ORDER BY reviews.updated_at DESC, reviews.id DESC
+       LIMIT 50`,
+      [menuItemId]
+    )
+    res.json({ average: summary.rows[0].average, count: summary.rows[0].total, reviews: list.rows.map(toReview) })
+  } catch (error) {
+    console.error('Gagal mengambil ulasan:', error)
+    res.status(500).json({ message: 'Gagal memuat ulasan.' })
+  }
+})
+
+app.use('/api/menu/:id/my-review', requireLogin)
+
+// GET /api/menu/:id/my-review: apakah akun ini boleh mengulas donat ini, dan ulasannya kalau sudah ada.
+// Ulasan yang disembunyikan admin tetap terlihat oleh penulisnya, dengan hidden: true.
+app.get('/api/menu/:id/my-review', async (req, res) => {
+  const menuItemId = readMenuId(req.params.id)
+  if (!menuItemId) return res.status(404).json({ message: 'Donat tidak ditemukan.' })
+  try {
+    const result = await pool.query(
+      `SELECT reviews.*, "user".name AS user_name FROM reviews JOIN "user" ON "user".id = reviews.user_id
+       WHERE reviews.user_id = $1 AND reviews.menu_item_id = $2`,
+      [req.user.id, menuItemId]
+    )
+    const row = result.rows[0]
+    res.json({
+      canReview: await hasFinishedOrderWith(req.user.id, menuItemId),
+      review: row ? { ...toReview(row), hidden: row.is_hidden } : null,
+    })
+  } catch (error) {
+    console.error('Gagal mengambil ulasan akun:', error)
+    res.status(500).json({ message: 'Gagal memuat ulasan.' })
+  }
+})
+
+// PUT /api/menu/:id/my-review: menulis atau mengubah ulasan. Body: { rating: 1-5, comment: teks ≤ 500 }.
+app.put('/api/menu/:id/my-review', async (req, res) => {
+  const menuItemId = readMenuId(req.params.id)
+  if (!menuItemId) return res.status(404).json({ message: 'Donat tidak ditemukan.' })
+  const body = req.body || {}
+  const rating = body.rating
+  const comment = typeof body.comment === 'string' ? body.comment.trim() : body.comment === undefined ? '' : null
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+    return res.status(400).json({ message: 'Pilih 1 sampai 5 bintang.' })
+  }
+  if (comment === null || comment.length > 500) {
+    return res.status(400).json({ message: 'Ulasan paling panjang 500 huruf.' })
+  }
+  try {
+    if (!(await hasFinishedOrderWith(req.user.id, menuItemId))) {
+      return res.status(403).json({ message: 'Ulasan bisa ditulis setelah pesanan berisi donat ini selesai.' })
+    }
+    // Ulasan yang diubah setelah disembunyikan admin tetap tersembunyi, supaya tidak bisa muncul lagi dengan diedit.
+    await pool.query(
+      `INSERT INTO reviews (user_id, menu_item_id, rating, comment) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, menu_item_id) DO UPDATE SET rating = $3, comment = $4, updated_at = now()`,
+      [req.user.id, menuItemId, rating, comment]
+    )
+    res.json({ message: 'Ulasan tersimpan.' })
+  } catch (error) {
+    console.error('Gagal menyimpan ulasan:', error)
+    res.status(500).json({ message: 'Ulasan gagal disimpan.' })
+  }
+})
+
+// DELETE /api/menu/:id/my-review: menghapus ulasan sendiri.
+app.delete('/api/menu/:id/my-review', async (req, res) => {
+  const menuItemId = readMenuId(req.params.id)
+  if (!menuItemId) return res.status(404).json({ message: 'Donat tidak ditemukan.' })
+  try {
+    await pool.query('DELETE FROM reviews WHERE user_id = $1 AND menu_item_id = $2', [req.user.id, menuItemId])
+    res.json({ message: 'Ulasan dihapus.' })
+  } catch (error) {
+    console.error('Gagal menghapus ulasan:', error)
+    res.status(500).json({ message: 'Ulasan gagal dihapus.' })
+  }
+})
+
 // ---- KERANJANG DAN WISHLIST DI AKUN ----
 // Pengunjung yang belum masuk memakai localStorage. Setelah masuk, website menggabungkan isi browser
 // dengan isi akun, lalu menyimpan setiap perubahan ke sini (lihat ShopContext.jsx).
@@ -1323,6 +1494,138 @@ function sinceJakartaDaysSql(days) {
 
 // Rentang waktu tab Ringkasan, dihitung per hari kalender dengan jam Jakarta.
 // Isinya potongan SQL yang ditulis di kode ini sendiri, jadi aman dipakai langsung di query.
+// true kalau text berbentuk YYYY-MM-DD dan ada di kalender.
+// new Date('2099-02-30') menjadi 2 Maret, jadi hasilnya dibandingkan lagi dengan teks aslinya.
+function isCalendarDate(text) {
+  const date = new Date(text + 'T00:00:00Z')
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text
+}
+
+// ---- LAPORAN PENJUALAN ----
+// Laporan memakai aturan pendapatan yang sama dengan tab Ringkasan (EARNED_ORDER_SQL): COD yang selesai,
+// atau pesanan online yang lunas, dan tidak dibatalkan. Tanggal pesanan dihitung dengan jam Jakarta.
+const REPORT_MAX_DAYS = 366
+const REPORT_DATE_SQL = "(orders.created_at AT TIME ZONE 'Asia/Jakarta')::date"
+
+// Membaca ?from=YYYY-MM-DD&to=YYYY-MM-DD. Hasil { from, to } atau { message } kalau tidak valid.
+function readReportRange(query) {
+  const from = String(query.from || '')
+  const to = String(query.to || '')
+  if (!isCalendarDate(from) || !isCalendarDate(to)) return { message: 'Tanggal laporan tidak valid.' }
+  if (from > to) return { message: 'Tanggal awal harus sebelum tanggal akhir.' }
+  const days = (Date.parse(to) - Date.parse(from)) / 86400000 + 1
+  if (days > REPORT_MAX_DAYS) return { message: `Laporan paling panjang ${REPORT_MAX_DAYS} hari.` }
+  return { from, to }
+}
+
+// GET /api/admin/report?from=2026-12-01&to=2026-12-31: total, per hari, per donat, dan per cara bayar.
+// Hari tanpa penjualan tetap ada (nilainya 0), supaya grafik tidak melompati tanggal.
+app.get('/api/admin/report', async (req, res) => {
+  const range = readReportRange(req.query)
+  if (range.message) return res.status(400).json({ message: range.message })
+  const params = [range.from, range.to]
+  const where = `${REPORT_DATE_SQL} BETWEEN $1::date AND $2::date AND ${EARNED_ORDER_SQL}`
+  try {
+    const totals = await pool.query(
+      `SELECT count(*)::int AS orders, COALESCE(sum(total), 0)::bigint AS revenue,
+              COALESCE(sum(discount), 0)::bigint AS discount
+       FROM orders WHERE ${where}`,
+      params
+    )
+    const items = await pool.query(
+      `SELECT COALESCE(sum(order_items.quantity), 0)::int AS items
+       FROM order_items JOIN orders ON orders.id = order_items.order_id WHERE ${where}`,
+      params
+    )
+    const days = await pool.query(
+      `SELECT to_char(day, 'YYYY-MM-DD') AS date, count(orders.id)::int AS orders, COALESCE(sum(orders.total), 0)::bigint AS revenue
+       FROM generate_series($1::date, $2::date, interval '1 day') AS day
+       LEFT JOIN orders ON ${REPORT_DATE_SQL} = day::date AND ${EARNED_ORDER_SQL}
+       GROUP BY day ORDER BY day`,
+      params
+    )
+    // Dikelompokkan per produk. Pendapatan per donat memakai harga saat dibeli (order_items.price), sebelum diskon.
+    const products = await pool.query(
+      `SELECT menu_items.id, menu_items.name, sum(order_items.quantity)::int AS quantity,
+              sum(order_items.quantity * order_items.price)::bigint AS revenue
+       FROM order_items
+       JOIN orders ON orders.id = order_items.order_id
+       JOIN menu_items ON menu_items.id = order_items.menu_item_id
+       WHERE ${where}
+       GROUP BY menu_items.id, menu_items.name
+       ORDER BY quantity DESC, revenue DESC, menu_items.name`,
+      params
+    )
+    const payments = await pool.query(
+      `SELECT payment_method AS method, count(*)::int AS orders, sum(total)::bigint AS revenue
+       FROM orders WHERE ${where} GROUP BY payment_method ORDER BY revenue DESC`,
+      params
+    )
+    const total = totals.rows[0]
+    const orderCount = total.orders
+    // Library pg mengirim bigint sebagai teks. Rupiah aman diubah ke Number.
+    res.json({
+      from: range.from,
+      to: range.to,
+      totals: {
+        orders: orderCount,
+        revenue: Number(total.revenue),
+        discount: Number(total.discount),
+        items: items.rows[0].items,
+        averageOrder: orderCount > 0 ? Math.round(Number(total.revenue) / orderCount) : 0,
+      },
+      days: days.rows.map((row) => ({ date: row.date, orders: row.orders, revenue: Number(row.revenue) })),
+      products: products.rows.map((row) => ({ id: row.id, name: row.name, quantity: row.quantity, revenue: Number(row.revenue) })),
+      payments: payments.rows.map((row) => ({ method: row.method, orders: row.orders, revenue: Number(row.revenue) })),
+    })
+  } catch (error) {
+    console.error('Gagal membuat laporan:', error)
+    res.status(500).json({ message: 'Gagal memuat laporan.' })
+  }
+})
+
+// Satu sel CSV. Tanda kutip digandakan, dan sel yang diawali = + - @ diberi ' di depannya,
+// supaya nama pembeli seperti "=HYPERLINK(...)" tidak dijalankan sebagai rumus di Excel.
+function csvCell(value) {
+  let text = value === null || value === undefined ? '' : String(value)
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text
+  return `"${text.replace(/"/g, '""')}"`
+}
+
+// GET /api/admin/report.csv?from=...&to=...: satu baris per pesanan yang dihitung di laporan, untuk dibuka di Excel.
+app.get('/api/admin/report.csv', async (req, res) => {
+  const range = readReportRange(req.query)
+  if (range.message) return res.status(400).json({ message: range.message })
+  try {
+    const result = await pool.query(
+      `SELECT orders.order_code, to_char(orders.created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI') AS waktu,
+              orders.customer_name, orders.payment_method, orders.delivery_method, orders.voucher_code,
+              orders.subtotal, orders.shipping_fee, orders.discount, orders.total,
+              (SELECT string_agg(order_items.item_name || ' x' || order_items.quantity, '; ' ORDER BY order_items.id)
+               FROM order_items WHERE order_items.order_id = orders.id) AS isi
+       FROM orders
+       WHERE ${REPORT_DATE_SQL} BETWEEN $1::date AND $2::date AND ${EARNED_ORDER_SQL}
+       ORDER BY orders.created_at, orders.id`,
+      [range.from, range.to]
+    )
+    const header = ['Kode Pesanan', 'Waktu (WIB)', 'Nama Pembeli', 'Pembayaran', 'Pengiriman', 'Voucher', 'Isi', 'Subtotal', 'Ongkir', 'Diskon', 'Total']
+    const lines = [header.map(csvCell).join(',')]
+    for (const row of result.rows) {
+      lines.push([
+        row.order_code, row.waktu, row.customer_name, row.payment_method, row.delivery_method, row.voucher_code, row.isi,
+        row.subtotal, row.shipping_fee, row.discount, row.total,
+      ].map(csvCell).join(','))
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8')
+    res.setHeader('Content-Disposition', `attachment; filename="laporan-${range.from}-sampai-${range.to}.csv"`)
+    // \uFEFF (BOM) membuat Excel membaca file sebagai UTF-8, jadi huruf seperti "é" tidak rusak.
+    res.send('\uFEFF' + lines.join('\r\n') + '\r\n')
+  } catch (error) {
+    console.error('Gagal membuat CSV laporan:', error)
+    res.status(500).json({ message: 'Gagal membuat file laporan.' })
+  }
+})
+
 const SUMMARY_RANGES = {
   'hari-ini': sinceJakartaDaysSql(1),
   '7-hari': sinceJakartaDaysSql(7),
@@ -1595,9 +1898,7 @@ function readVoucherInput(body) {
   if (!isWholeNumber(minSpend)) {
     return { message: 'Minimal belanja harus angka bulat 0 atau lebih.' }
   }
-  // Tanggal harus ada di kalender. new Date('2099-02-30') menjadi 2 Maret, jadi hasilnya dibandingkan lagi.
-  const date = new Date(validUntil + 'T00:00:00Z')
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(validUntil) || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== validUntil) {
+  if (!isCalendarDate(validUntil)) {
     return { message: 'Tanggal berakhir tidak valid.' }
   }
   if (!/^#[0-9A-Fa-f]{6}$/.test(color)) {
@@ -1634,6 +1935,46 @@ function readVoucherInput(body) {
 }
 
 // GET /api/admin/vouchers: semua voucher, termasuk yang sudah berakhir dan yang dihapus.
+// GET /api/admin/reviews: 100 ulasan terbaru, termasuk yang disembunyikan, dengan nama lengkap dan email penulis.
+app.get('/api/admin/reviews', async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT reviews.id, reviews.rating, reviews.comment, reviews.is_hidden, reviews.updated_at,
+              menu_items.id AS menu_item_id, menu_items.name AS item_name, "user".name AS user_name, "user".email
+       FROM reviews
+       JOIN menu_items ON menu_items.id = reviews.menu_item_id
+       JOIN "user" ON "user".id = reviews.user_id
+       ORDER BY reviews.updated_at DESC, reviews.id DESC
+       LIMIT 100`
+    )
+    res.json({
+      reviews: result.rows.map((row) => ({
+        id: row.id, rating: row.rating, comment: row.comment, hidden: row.is_hidden, updatedAt: row.updated_at,
+        menuItemId: row.menu_item_id, itemName: row.item_name, userName: row.user_name, email: row.email,
+      })),
+    })
+  } catch (error) {
+    console.error('Gagal mengambil ulasan admin:', error)
+    res.status(500).json({ message: 'Gagal memuat ulasan.' })
+  }
+})
+
+// POST /api/admin/reviews/:id/hide dan /show: menyembunyikan atau menampilkan lagi satu ulasan.
+for (const [action, isHidden] of [['hide', true], ['show', false]]) {
+  app.post(`/api/admin/reviews/:id/${action}`, async (req, res) => {
+    const id = readMenuId(req.params.id)
+    if (!id) return res.status(404).json({ message: 'Ulasan tidak ditemukan.' })
+    try {
+      const result = await pool.query('UPDATE reviews SET is_hidden = $1 WHERE id = $2', [isHidden, id])
+      if (result.rowCount === 0) return res.status(404).json({ message: 'Ulasan tidak ditemukan.' })
+      res.json({ message: isHidden ? 'Ulasan disembunyikan.' : 'Ulasan ditampilkan lagi.' })
+    } catch (error) {
+      console.error('Gagal mengubah ulasan:', error)
+      res.status(500).json({ message: 'Ulasan gagal diubah.' })
+    }
+  })
+}
+
 app.get('/api/admin/vouchers', async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM vouchers ORDER BY is_active DESC, valid_until DESC, code')
@@ -1752,6 +2093,42 @@ app.post('/api/admin/menu/:id/restore', async (req, res) => {
     res.status(500).json({ message: 'Produk gagal dikembalikan. Coba lagi.' })
   }
 })
+
+// GET /api/health: dipakai hosting atau Docker untuk mengecek server dan database masih hidup.
+app.get('/api/health', async (req, res) => {
+  try {
+    await pool.query('SELECT 1')
+    res.json({ ok: true })
+  } catch (error) {
+    console.error('Cek kesehatan gagal:', error)
+    res.status(503).json({ ok: false })
+  }
+})
+
+// Alamat /api yang tidak ada menjawab JSON, bukan halaman website.
+app.use('/api', (req, res) => {
+  res.status(404).json({ message: 'Alamat API tidak ditemukan.' })
+})
+
+// ---- WEBSITE DI SERVER YANG SAMA (PRODUCTION) ----
+// Kalau CLIENT_DIST diisi (contoh: ../client/dist hasil npm run build), server ini juga mengirim website-nya,
+// jadi website dan API ada di satu alamat. Saat development, website tetap dijalankan Vite di port 5173.
+const CLIENT_DIST = process.env.CLIENT_DIST ? path.resolve(path.dirname(fileURLToPath(import.meta.url)), process.env.CLIENT_DIST) : null
+if (CLIENT_DIST) {
+  if (!fs.existsSync(path.join(CLIENT_DIST, 'index.html'))) {
+    throw new Error(`CLIENT_DIST tidak berisi index.html: ${CLIENT_DIST}. Jalankan npm run build di folder client dulu.`)
+  }
+  // File di /assets namanya berisi hash, jadi aman disimpan browser selama setahun.
+  app.use('/assets', express.static(path.join(CLIENT_DIST, 'assets'), { immutable: true, maxAge: '1y' }))
+  app.use(express.static(CLIENT_DIST, { index: false }))
+  // Alamat lain (/menu/3, /profil, ...) dijawab index.html, lalu React Router yang memilih halamannya.
+  // Alamat yang berbentuk file (ada titik, contoh /images/salah.png) tetap 404, supaya gambar rusak tidak terlihat seperti halaman.
+  app.get('/{*path}', (req, res) => {
+    if (path.extname(req.path)) return res.status(404).end()
+    res.setHeader('Cache-Control', 'no-cache')
+    res.sendFile(path.join(CLIENT_DIST, 'index.html'))
+  })
+}
 
 // Pembersihan pertama saat server menyala, lalu setiap 10 menit.
 tryExpireOldOrders()

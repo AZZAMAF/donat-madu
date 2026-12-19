@@ -1,0 +1,35 @@
+# Menjalankan Madu Donut bersama PostgreSQL di satu server (VPS).
+#   cp .env.production.example .env.production   lalu isi semua nilainya
+#   docker compose --env-file .env.production up -d --build
+# Lihat DEPLOY.md untuk langkah lengkapnya, termasuk HTTPS.
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: donat_madu
+      POSTGRES_USER: donat_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Isi POSTGRES_PASSWORD di .env.production}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U donat_user -d donat_madu"]
+      interval: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # Bisa diganti lewat ENV_FILE, contoh untuk mencoba dengan file lain.
+    env_file: ${ENV_FILE:-.env.production}
+    environment:
+      DATABASE_URL: postgresql://donat_user:${POSTGRES_PASSWORD}@db:5432/donat_madu
+    # Hanya bisa dibuka dari server itu sendiri. Dari internet lewat Caddy atau Nginx (HTTPS), lihat DEPLOY.md.
+    ports:
+      - "127.0.0.1:${APP_PORT:-3001}:3001"
+
+volumes:
+  db-data:

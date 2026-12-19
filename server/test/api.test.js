@@ -3,7 +3,7 @@
 // Butuh database donat_madu_test yang sudah berisi tabel dan menu (lihat README, "Database untuk tes").
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
-import { cleanup, createUser, pool, rememberMenuItem, request, startServer } from './helpers.js'
+import { BASE_URL, cleanup, createUser, pool, rememberMenuItem, request, startServer } from './helpers.js'
 
 let admin
 let buyer
@@ -393,4 +393,14 @@ test('GET /api/config: login Google mati kalau GOOGLE_CLIENT_ID kosong', async (
   const response = await request('GET', '/api/config')
   assert.equal(response.status, 200)
   assert.equal(response.body.googleLogin, false)
+})
+
+test('jawaban server membawa header keamanan, dan /api yang tidak ada menjawab 404 JSON', async () => {
+  const response = await fetch(BASE_URL + '/api/health')
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(response.headers.get('x-frame-options'), 'DENY')
+  const missing = await request('GET', '/api/tidak-ada-sama-sekali')
+  assert.equal(missing.status, 404)
+  assert.equal(missing.body.message, 'Alamat API tidak ditemukan.')
 })

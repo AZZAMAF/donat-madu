@@ -229,6 +229,26 @@ test('keranjang tamu digabung ke akun saat masuk, terbaca di browser lain, dan k
   }
 })
 
+test('pembeli dengan pesanan selesai menulis ulasan, lalu ulasannya tampil di halaman produk', { skip }, async () => {
+  const order = await request('POST', '/api/orders', {
+    user: buyer,
+    body: { customerName: 'UI Pembeli', customerPhone: '0811', deliveryMethod: 'ambil', paymentMethod: 'cod', items: [{ id: product.id, quantity: 1 }] },
+  })
+  await pool.query("UPDATE orders SET fulfillment_status = 'selesai' WHERE order_code = $1", [order.body.order.order_code])
+
+  await page.goto(`${APP_URL}/menu/${product.id}`)
+  await page.getByLabel('4 bintang').check({ force: true })
+  await page.getByLabel('Ceritakan rasanya (boleh kosong)').fill('Madunya terasa, empuk.')
+  await page.getByRole('button', { name: 'Kirim Ulasan' }).click()
+  await page.getByText('Ulasan kamu').waitFor()
+  const list = page.getByRole('listitem').filter({ hasText: 'Madunya terasa, empuk.' })
+  await list.getByText('4 dari 5 bintang').waitFor()
+  await list.getByText('UI', { exact: true }).waitFor()
+
+  const saved = await pool.query('SELECT rating FROM reviews WHERE user_id = $1 AND menu_item_id = $2', [buyer.id, product.id])
+  assert.equal(saved.rows[0].rating, 4)
+})
+
 test('tidak ada error di console browser', { skip }, () => {
   assert.deepEqual(browserErrors, [])
 })

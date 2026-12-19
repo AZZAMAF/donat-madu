@@ -99,6 +99,28 @@ describe('voucher dari database', () => {
     assert.equal((await placeOrder(code)).status, 201)
   })
 
+  test('status voucher dan pesan checkout membedakan berakhir, dihapus, dan salah ketik', async () => {
+    const expired = newCode()
+    const removed = newCode()
+    const active = newCode()
+    await request('POST', '/api/admin/vouchers', { user: admin, body: voucherBody(expired, { validUntil: '2020-01-01' }) })
+    await request('POST', '/api/admin/vouchers', { user: admin, body: voucherBody(removed) })
+    await request('DELETE', `/api/admin/vouchers/${removed}`, { user: admin })
+    await request('POST', '/api/admin/vouchers', { user: admin, body: voucherBody(active) })
+
+    const statusOf = async (code) => (await request('GET', `/api/vouchers/${code}/status`)).body.status
+    assert.equal(await statusOf(expired), 'berakhir')
+    assert.equal(await statusOf(removed), 'nonaktif')
+    assert.equal(await statusOf(active.toLowerCase()), 'aktif')
+    assert.equal(await statusOf('SALAHKETIK1'), 'tidak-ada')
+
+    assert.match((await placeOrder(expired)).body.message, /sudah berakhir/)
+    assert.match((await placeOrder('SALAHKETIK1')).body.message, /tidak ditemukan/)
+    const bigSpend = newCode()
+    await request('POST', '/api/admin/vouchers', { user: admin, body: voucherBody(bigSpend, { minSpend: 5000000 }) })
+    assert.match((await placeOrder(bigSpend)).body.message, /Minimal belanja Rp 5\.000\.000/)
+  })
+
   test('voucher bawaan ada di database', async () => {
     const result = await pool.query("SELECT code FROM vouchers WHERE code IN ('HONEY15', 'ONGKIRGRATIS')")
     assert.equal(result.rowCount, 2)

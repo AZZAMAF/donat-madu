@@ -26,35 +26,16 @@ if (!/\/[^/?]+_test(\?|$)/.test(TEST_DATABASE_URL)) {
 process.env.DATABASE_URL = TEST_DATABASE_URL
 
 const { default: pool } = await import('../db.js')
+const { runMigrations } = await import('../migrate.js')
 const { auth } = await import('../auth.js')
 export { pool }
 
-// Menambah kolom, tabel, dan index baru kalau database tes dibuat sebelum file-file add-*.sql ada.
+// Menyiapkan database tes dengan migrate.js yang sama seperti saat deploy.
+// Hitungan batas request lama dihapus, supaya tes sebelumnya tidak ikut terhitung.
 async function migrate() {
-  const columnResult = await pool.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'orders' AND column_name = 'fulfillment_status'")
-  if (columnResult.rowCount === 0) {
-    await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-admin.sql'), 'utf8'))
-  }
-  const tableResult = await pool.query("SELECT to_regclass('addresses') AS name")
-  if (!tableResult.rows[0].name) {
-    await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-addresses.sql'), 'utf8'))
-  }
-  const refundResult = await pool.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'orders' AND column_name = 'refund_status'")
-  if (refundResult.rowCount === 0) {
-    await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-refund.sql'), 'utf8'))
-  }
-  // add-rate-limit.sql aman dijalankan berkali-kali. Hitungan lama dihapus, supaya tes sebelumnya tidak ikut terhitung.
-  await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-rate-limit.sql'), 'utf8'))
+  await runMigrations(pool)
   await pool.query('DELETE FROM rate_limits')
   await pool.query('DELETE FROM "rateLimit"')
-  // add-saved-items.sql aman dijalankan berkali-kali.
-  await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-saved-items.sql'), 'utf8'))
-  // add-vouchers.sql aman dijalankan berkali-kali, dan mengisi voucher bawaan.
-  await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-vouchers.sql'), 'utf8'))
-  // add-stock.sql aman dijalankan berkali-kali. Trigger pengembali stok juga dibuat di file ini.
-  await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-stock.sql'), 'utf8'))
-  // add-indexes.sql aman dijalankan berkali-kali, jadi selalu dijalankan.
-  await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-indexes.sql'), 'utf8'))
 }
 
 let serverProcess = null

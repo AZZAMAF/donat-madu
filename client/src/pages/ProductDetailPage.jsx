@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import Icon from '../components/Icon'
 import MenuCard from '../components/MenuCard'
 import PageShell from '../components/PageShell'
+import ProductReviews from '../components/ProductReviews'
+import { StarDisplay } from '../components/StarRating'
 import QuantityCounter from '../components/QuantityCounter'
 import { useShop } from '../context/ShopContext'
 import { categoryLabel, formatRupiah } from '../utils/format'
@@ -57,10 +59,15 @@ function ProductDetail({ id }) {
         <div className="flex flex-col">
           <p className="mb-2 font-headline text-4xl text-accent-dark">{formatRupiah(product.price)}</p>
           <div className="mb-6 flex items-center gap-2 text-sm text-neutral-dark/60">
-            <span className="flex gap-0.5 text-primary" aria-hidden="true">
-              {Array.from({ length: 5 }, (_, i) => <Icon key={i} name="star" className="size-4 fill-current" />)}
-            </span>
-            4.9 · Fresh baked setiap pagi
+            {product.ratingCount > 0 ? (
+              <a href="#judul-ulasan" className="flex items-center gap-2 hover:underline">
+                <StarDisplay value={product.ratingAverage} />
+                {product.ratingAverage.toLocaleString('id-ID')} ({product.ratingCount} ulasan)
+              </a>
+            ) : (
+              <span>Belum ada ulasan</span>
+            )}
+            <span aria-hidden="true">·</span> Fresh baked setiap pagi
           </div>
           <p className="mb-8 text-lg leading-relaxed text-neutral-dark/75">{product.description}</p>
 
@@ -114,6 +121,8 @@ function ProductDetail({ id }) {
           </Link>
         </div>
       </div>
+
+      <ProductReviews productId={product.id} />
 
       {related.length > 0 && (
         <section className="mt-20">
