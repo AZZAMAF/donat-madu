@@ -1724,7 +1724,7 @@ app.get('/api/admin/summary', async (req, res) => {
     // Donat terlaris dari pesanan yang sama dengan pendapatan. Dikelompokkan per produk (menu_item_id),
     // jadi produk yang namanya diganti tetap satu baris, dengan nama terbarunya.
     const bestResult = await pool.query(
-      `SELECT menu_items.name AS name, sum(order_items.quantity)::int AS quantity
+      `SELECT menu_items.id AS id, menu_items.name AS name, sum(order_items.quantity)::int AS quantity
        FROM order_items
        JOIN orders ON orders.id = order_items.order_id
        JOIN menu_items ON menu_items.id = order_items.menu_item_id

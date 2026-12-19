@@ -171,8 +171,9 @@ test('tab Aktivitas menampilkan perubahan status yang tadi dilakukan admin', { s
   await page.getByRole('tab', { name: 'Aktivitas' }).click()
   await page.getByRole('cell', { name: /Ubah status pesanan/ }).first().waitFor()
   await page.getByLabel('Jenis').selectOption('voucher')
-  await page.getByRole('cell', { name: /voucher/i }).first().waitFor()
-  assert.equal(await page.getByRole('cell', { name: /Ubah status pesanan/ }).count(), 0)
+  // Daftar lama masih tampil sampai jawaban server datang, jadi tunggu baris pesanan hilang dulu.
+  await page.getByRole('cell', { name: /Ubah status pesanan/ }).first().waitFor({ state: 'detached' })
+  await page.getByRole('cell', { name: /Tambah voucher|Ubah voucher/ }).first().waitFor()
 })
 
 test('tidak ada error di console browser', { skip }, () => {

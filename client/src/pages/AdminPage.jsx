@@ -179,8 +179,9 @@ function Overview({ onOpenOrders, reloadKey }) {
   if (!summary) return <p className="text-neutral-dark/60">Memuat ringkasan...</p>
 
   const orders = summary.latestOrders
-  const best = summary.bestSellers.map((item) => [item.name, item.quantity])
-  const maxSold = best[0]?.[1] ?? 1
+  // id dipakai sebagai key, karena dua donat bisa punya nama yang sama.
+  const best = summary.bestSellers.map((item) => [item.id, item.name, item.quantity])
+  const maxSold = best[0]?.[2] ?? 1
 
   return (
     <div className="flex flex-col gap-6">
@@ -205,8 +206,8 @@ function Overview({ onOpenOrders, reloadKey }) {
             <p className="text-sm text-neutral-dark/60">Belum ada penjualan.</p>
           ) : (
             <ul className="flex flex-col gap-4">
-              {best.map(([name, qty]) => (
-                <li key={name}>
+              {best.map(([id, name, qty]) => (
+                <li key={id}>
                   <div className="mb-1 flex justify-between text-sm"><span className="font-semibold text-neutral-dark">{name}</span><span className="text-neutral-dark/60">{qty} pcs</span></div>
                   <div className="h-2.5 rounded-full bg-cream-deep"><div className="h-full rounded-full bg-primary" style={{ width: `${(qty / maxSold) * 100}%` }} /></div>
                 </li>
