@@ -24,9 +24,21 @@ export function getActivePromoSlides(slides, vouchers, now = new Date()) {
 }
 
 // Cek apakah voucher boleh dipakai untuk subtotal tertentu.
-export function checkVoucher(vouchers, code, subtotal) {
+// unknownStatus: hasil GET /api/vouchers/:code/status untuk kode yang tidak ada di daftar toko.
+// Daftar toko hanya berisi voucher yang masih berlaku, jadi tanpa ini voucher yang sudah berakhir
+// terlihat sama dengan salah ketik.
+export const UNKNOWN_VOUCHER_MESSAGES = {
+  berakhir: (code) => `Voucher ${code} sudah berakhir.`,
+  nonaktif: (code) => `Voucher ${code} sudah tidak berlaku.`,
+}
+
+export function checkVoucher(vouchers, code, subtotal, unknownStatus = null) {
   const voucher = findVoucher(vouchers, code)
-  if (!voucher) return { ok: false, message: 'Kode voucher tidak ditemukan.' }
+  if (!voucher) {
+    const describe = UNKNOWN_VOUCHER_MESSAGES[unknownStatus]
+    const upperCode = String(code).trim().toUpperCase()
+    return { ok: false, message: describe ? describe(upperCode) : 'Kode voucher tidak ditemukan.' }
+  }
   if (!isVoucherActive(voucher)) return { ok: false, message: `Voucher ${voucher.code} sudah berakhir.` }
   if (subtotal < voucher.minSpend) {
     return {

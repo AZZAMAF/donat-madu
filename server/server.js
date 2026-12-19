@@ -258,6 +258,23 @@ app.get('/api/vouchers', async (req, res) => {
   }
 })
 
+// GET /api/vouchers/:code/status: alasan sebuah kode tidak ada di daftar voucher toko.
+// Dipakai halaman keranjang supaya pembeli tahu voucher-nya sudah berakhir, bukan salah ketik.
+// status: 'aktif', 'berakhir' (lewat tanggal), 'nonaktif' (dihapus admin), atau 'tidak-ada'.
+app.get('/api/vouchers/:code/status', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM vouchers WHERE code = $1', [String(req.params.code).trim().toUpperCase()])
+    const row = result.rows[0]
+    let status = 'tidak-ada'
+    if (row && !row.is_active) status = 'nonaktif'
+    else if (row) status = isVoucherActive(toVoucher(row)) ? 'aktif' : 'berakhir'
+    res.json({ status: status })
+  } catch (error) {
+    console.error('Gagal mengecek voucher:', error)
+    res.status(500).json({ message: 'Gagal mengecek voucher.' })
+  }
+})
+
 // GET /api/menu: mengirim semua kategori dan donat untuk halaman toko.
 app.get('/api/menu', async (req, res) => {
   try {
@@ -376,8 +393,14 @@ app.post('/api/orders', async (req, res) => {
     let discount = 0
     if (voucherCode) {
       const voucher = await findVoucher(client, voucherCode)
-      if (!voucher || !isVoucherActive(voucher) || subtotal < voucher.minSpend) {
-        return res.status(400).json({ message: 'Voucher tidak bisa dipakai untuk pesanan ini.' })
+      if (!voucher) {
+        return res.status(400).json({ message: `Voucher ${voucherCode} tidak ditemukan atau sudah tidak berlaku.` })
+      }
+      if (!isVoucherActive(voucher)) {
+        return res.status(400).json({ message: `Voucher ${voucher.code} sudah berakhir.` })
+      }
+      if (subtotal < voucher.minSpend) {
+        return res.status(400).json({ message: `Minimal belanja Rp ${voucher.minSpend.toLocaleString('id-ID')} untuk ${voucher.code}.` })
       }
       discount = calculateDiscount(voucher, subtotal, shippingFee)
     }

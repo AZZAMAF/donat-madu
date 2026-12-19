@@ -37,3 +37,11 @@ test('potongan client dan server sama untuk semua jenis voucher', () => {
 test('potongan tetap tidak lebih besar dari subtotal', () => {
   assert.equal(serverData.calculateDiscount({ type: 'fixed', value: 10000 }, 4000, 0), 4000)
 })
+
+test('pesan kode yang tidak ada di daftar toko mengikuti status dari server', () => {
+  const { checkVoucher } = clientOrder
+  assert.equal(checkVoucher([], 'lama1', 50000, 'berakhir').message, 'Voucher LAMA1 sudah berakhir.')
+  assert.equal(checkVoucher([], 'LAMA1', 50000, 'nonaktif').message, 'Voucher LAMA1 sudah tidak berlaku.')
+  assert.equal(checkVoucher([], 'LAMA1', 50000, 'tidak-ada').message, 'Kode voucher tidak ditemukan.')
+  assert.equal(checkVoucher([], 'LAMA1', 50000).message, 'Kode voucher tidak ditemukan.')
+})

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { API_URL } from '../data/store'
 import { Link } from 'react-router-dom'
 import { useShop } from '../context/ShopContext'
 import { checkVoucher } from '../utils/order'
@@ -11,11 +12,27 @@ export default function VoucherInput({ subtotal }) {
   // Alasan voucher ditolak. '' artinya tidak ada pesan.
   const [message, setMessage] = useState('')
 
-  const status = voucherCode ? checkVoucher(vouchers, voucherCode, subtotal) : null
+  // Alasan voucher terpasang tidak ada di daftar toko (misalnya berakhir setelah dipasang kemarin).
+  const [appliedStatus, setAppliedStatus] = useState(null)
+  const isAppliedMissing = Boolean(voucherCode) && !vouchers.some((v) => v.code === voucherCode)
 
-  const apply = () => {
+  // Kapan jalan: saat voucher terpasang tidak ada di daftar toko. Arti [voucherCode, isAppliedMissing]:
+  // dicek ulang hanya kalau kodenya berganti atau daftar voucher berubah.
+  useEffect(() => {
+    if (!isAppliedMissing) return
+    let ignore = false
+    fetchVoucherStatus(voucherCode).then((result) => { if (!ignore) setAppliedStatus(result) })
+    return () => {
+      ignore = true
+    }
+  }, [voucherCode, isAppliedMissing])
+
+  const status = voucherCode ? checkVoucher(vouchers, voucherCode, subtotal, appliedStatus) : null
+
+  const apply = async () => {
     if (!input.trim()) return
-    const result = checkVoucher(vouchers, input, subtotal)
+    let result = checkVoucher(vouchers, input, subtotal)
+    if (!result.voucher) result = checkVoucher(vouchers, input, subtotal, await fetchVoucherStatus(input))
     setMessage(result.message)
     if (result.voucher) {
       setVoucherCode(result.voucher.code)
@@ -70,4 +87,15 @@ export default function VoucherInput({ subtotal }) {
       </Link>
     </div>
   )
+}
+
+// Status kode voucher dari server: 'aktif', 'berakhir', 'nonaktif', 'tidak-ada', atau null kalau gagal.
+async function fetchVoucherStatus(code) {
+  try {
+    const response = await fetch(`${API_URL}/api/vouchers/${encodeURIComponent(code.trim().toUpperCase())}/status`)
+    if (!response.ok) return null
+    return (await response.json()).status
+  } catch {
+    return null
+  }
 }
