@@ -251,7 +251,7 @@ app.get('/api/menu', async (req, res) => {
     // sedangkan frontend butuh nama kategorinya.
     const itemResult = await pool.query(
       `SELECT menu_items.id, menu_items.name, menu_items.description, menu_items.price,
-              categories.name AS category, menu_items.image
+              categories.name AS category, menu_items.image, menu_items.stock
        FROM menu_items
        JOIN categories ON categories.id = menu_items.category_id
        WHERE menu_items.is_active
@@ -368,6 +368,30 @@ app.post('/api/orders', async (req, res) => {
     // 6. Simpan ke dua tabel. BEGIN membuka transaksi: kalau salah satu INSERT gagal,
     //    semuanya dibatalkan, jadi tidak ada pesanan yang tersimpan tanpa isi.
     await client.query('BEGIN')
+
+    // Kurangi stok tiap donat. Syarat stock >= jumlah dicek oleh database di UPDATE yang sama,
+    // jadi dua pembeli yang checkout bersamaan tidak bisa membeli stok terakhir yang sama.
+    // Donat yang sama di dua baris keranjang dijumlahkan dulu. Stok NULL (tidak dibatasi) tidak berubah.
+    const quantities = new Map()
+    for (const orderItem of orderItems) {
+      quantities.set(orderItem.id, (quantities.get(orderItem.id) || 0) + orderItem.quantity)
+    }
+    for (const [menuItemId, quantity] of quantities) {
+      const stockResult = await client.query(
+        `UPDATE menu_items SET stock = stock - $2
+         WHERE id = $1 AND (stock IS NULL OR stock >= $2)`,
+        [menuItemId, quantity]
+      )
+      if (stockResult.rowCount === 0) {
+        await client.query('ROLLBACK')
+        const left = await pool.query('SELECT name, stock FROM menu_items WHERE id = $1', [menuItemId])
+        const item = left.rows[0]
+        const message = item.stock === 0
+          ? `${item.name} sudah habis. Hapus dari keranjang, lalu coba lagi.`
+          : `Stok ${item.name} tinggal ${item.stock}. Kurangi jumlahnya, lalu coba lagi.`
+        return res.status(400).json({ message: message })
+      }
+    }
 
     // status dan created_at tidak diisi di sini, supaya memakai nilai default
     // dari schema.sql ('pending' dan waktu sekarang). RETURNING mengembalikan baris yang baru dibuat.
@@ -1008,7 +1032,13 @@ async function readProductInput(body) {
     return { message: 'Kategori tidak valid.' }
   }
 
-  return { product: { name, description, price, image, categoryId: category.id } }
+  // Stok: null artinya tidak dibatasi. Tidak dikirim (undefined) artinya stok lama tidak diubah.
+  const stock = input.stock
+  if (stock !== undefined && stock !== null && (!Number.isInteger(stock) || stock < 0 || stock > 9999)) {
+    return { message: 'Stok harus angka bulat 0 sampai 9999, atau dikosongkan kalau tidak dibatasi.' }
+  }
+
+  return { product: { name, description, price, image, categoryId: category.id, stock } }
 }
 
 // Jumlah pesanan per halaman di tab Pesanan.
@@ -1341,10 +1371,10 @@ app.post('/api/admin/menu', async (req, res) => {
 
     // Produk baru ditaruh paling bawah di halaman menu.
     const result = await pool.query(
-      `INSERT INTO menu_items (name, description, price, category_id, image, sort_order)
-       VALUES ($1, $2, $3, $4, $5, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM menu_items))
+      `INSERT INTO menu_items (name, description, price, category_id, image, stock, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM menu_items))
        RETURNING id`,
-      [product.name, product.description, product.price, product.categoryId, product.image]
+      [product.name, product.description, product.price, product.categoryId, product.image, product.stock ?? null]
     )
     res.status(201).json({ id: result.rows[0].id })
   } catch (error) {
@@ -1364,9 +1394,11 @@ app.put('/api/admin/menu/:id', async (req, res) => {
     const product = input.product
 
     const result = await pool.query(
-      `UPDATE menu_items SET name = $1, description = $2, price = $3, category_id = $4, image = $5
+      `UPDATE menu_items SET name = $1, description = $2, price = $3, category_id = $4, image = $5,
+         stock = CASE WHEN $7 THEN $8::integer ELSE stock END
        WHERE id = $6 AND is_active`,
-      [product.name, product.description, product.price, product.categoryId, product.image, req.params.id]
+      [product.name, product.description, product.price, product.categoryId, product.image, req.params.id,
+        product.stock !== undefined, product.stock ?? null]
     )
     if (result.rowCount === 0) {
       return res.status(404).json({ message: 'Produk tidak ditemukan.' })

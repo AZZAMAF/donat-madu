@@ -102,6 +102,8 @@ export function ShopProvider({ children }) {
       price: product.price,
       category: product.category,
       image: product.image,
+      // null artinya stok tidak dibatasi.
+      stock: product.stock,
     }
     const result = product.id
       ? await adminRequest(`/menu/${product.id}`, 'PUT', body)
@@ -145,22 +147,39 @@ export function ShopProvider({ children }) {
   // true kalau panel keranjang kecil di header sedang terbuka.
   const [isCartOpen, setIsCartOpen] = useState(false)
 
-  // Menambah donat ke keranjang. Kalau donatnya sudah ada, cukup jumlahnya yang ditambah (maksimal 99).
+  // Jumlah terbanyak satu donat yang boleh ada di keranjang: sisa stok, atau 99 kalau stoknya tidak dibatasi.
+  // Stok dibaca dari daftar menu terbaru. Server tetap mengecek lagi saat checkout.
+  const getMaxQty = (id) => {
+    const stock = products.find((p) => p.id === id)?.stock
+    return stock === null || stock === undefined ? 99 : Math.min(99, stock)
+  }
+
+  // Menambah donat ke keranjang. Kalau donatnya sudah ada, cukup jumlahnya yang ditambah (maksimal sisa stok).
   const addToCart = (item, qty = 1) => {
+    const maxQty = getMaxQty(item.id)
+    if (maxQty === 0) {
+      showToast(`${item.name} sudah habis`)
+      return
+    }
+    const inCart = cart.find((c) => c.id === item.id)?.qty ?? 0
+    if (inCart >= maxQty) {
+      showToast(`Stok ${item.name} tinggal ${maxQty}`)
+      return
+    }
     setCart((current) => {
       const available = current.find((c) => c.id === item.id)
       if (available) {
-        return current.map((c) => (c.id === item.id ? { ...c, qty: Math.min(99, c.qty + qty) } : c))
+        return current.map((c) => (c.id === item.id ? { ...c, qty: Math.min(maxQty, c.qty + qty) } : c))
       }
       const { id, name, price, image } = item
-      return [...current, { id, name, price, image, qty }]
+      return [...current, { id, name, price, image, qty: Math.min(maxQty, qty) }]
     })
     showToast(`${item.name} masuk keranjang`)
   }
   // Menghapus satu jenis donat dari keranjang.
   const removeFromCart = (id) => setCart((current) => current.filter((c) => c.id !== id))
   // Mengganti jumlah satu jenis donat.
-  const changeQty = (id, qty) => setCart((current) => current.map((c) => (c.id === id ? { ...c, qty } : c)))
+  const changeQty = (id, qty) => setCart((current) => current.map((c) => (c.id === id ? { ...c, qty: Math.min(qty, Math.max(1, getMaxQty(id))) } : c)))
   // Mengosongkan keranjang, dipakai juga setelah checkout berhasil.
   const clearCart = () => setCart([])
   // Jumlah semua donat, untuk angka di ikon keranjang. Dihitung dari cart, jadi tidak perlu state sendiri.
@@ -718,7 +737,7 @@ export function ShopProvider({ children }) {
 
   const value = {
     products, categories, loading, error, getProduct, saveProduct, deleteProduct, restoreProduct,
-    cart, isCartOpen, setIsCartOpen, addToCart, removeFromCart, changeQty, clearCart, totalQty,
+    cart, isCartOpen, setIsCartOpen, addToCart, removeFromCart, changeQty, clearCart, totalQty, getMaxQty,
     voucherCode, setVoucherCode,
     wishlist, isWishlisted, toggleWishlist,
     user, isSessionLoading, isAddressesLoading, lastEmail, register, login, loginWithGoogle, isGoogleLoginEnabled, logout, updateProfile, requestPasswordReset, resetPassword, resendVerificationEmail, saveAddress, deleteAddress, setDefaultAddress,

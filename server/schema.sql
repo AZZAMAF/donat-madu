@@ -25,7 +25,10 @@ CREATE TABLE menu_items (
   sort_order  INTEGER NOT NULL,
   -- false artinya produk sudah dihapus admin. Barisnya tidak dihapus sungguhan,
   -- karena order_items pesanan lama masih menunjuk ke produk ini.
-  is_active   BOOLEAN NOT NULL DEFAULT true
+  is_active   BOOLEAN NOT NULL DEFAULT true,
+  -- Sisa stok. NULL artinya tidak dibatasi, 0 artinya habis. Stok kembali saat pesanan dibatalkan
+  -- (trigger orders_return_stock di add-stock.sql).
+  stock       INTEGER CHECK (stock >= 0)
 );
 
 -- Satu baris = satu kali checkout.

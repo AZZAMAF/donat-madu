@@ -241,7 +241,7 @@ function StatCard({ label, value, icon, highlight, onClick }) {
   )
 }
 
-const EMPTY_PRODUCT = { name: '', category: '', price: '', description: '', image: '/images/menu-1.jpg' }
+const EMPTY_PRODUCT = { name: '', category: '', price: '', description: '', image: '/images/menu-1.jpg', stock: null }
 const IMAGE_OPTIONS = Array.from({ length: 9 }, (_, i) => `/images/menu-${i + 1}.jpg`)
 
 function ProductManager() {
@@ -273,8 +273,11 @@ function ProductManager() {
     const price = Number(editing.price)
     if (editing.name.trim().length < 3) return setError('Nama produk minimal 3 karakter.')
     if (!Number.isInteger(price) || price < 1000) return setError('Harga minimal Rp 1.000, tanpa koma.')
+    // Kolom stok kosong artinya tidak dibatasi.
+    const stock = editing.stock === null || editing.stock === '' ? null : Number(editing.stock)
+    if (stock !== null && (!Number.isInteger(stock) || stock < 0)) return setError('Stok harus angka bulat 0 atau lebih, atau dikosongkan.')
     setIsSaving(true)
-    const result = await saveProduct({ ...editing, name: editing.name.trim(), description: editing.description.trim(), price })
+    const result = await saveProduct({ ...editing, name: editing.name.trim(), description: editing.description.trim(), price, stock })
     setIsSaving(false)
     if (!result.ok) return setError(result.message)
     showToast(editing.id ? 'Produk diperbarui' : 'Produk ditambahkan')
@@ -361,6 +364,7 @@ function ProductManager() {
               {[...new Set([...IMAGE_OPTIONS, editing.image])].map((src) => <option key={src} value={src}>{src.split('/').pop()}</option>)}
             </select>
           </label>
+          <label className="text-sm font-semibold text-neutral-dark">Stok (kosongkan kalau tidak dibatasi)<input type="number" min="0" value={editing.stock ?? ''} onChange={(e) => setEditing({ ...editing, stock: e.target.value })} className={`${inputClass} mt-1`} /></label>
           <label className="text-sm font-semibold text-neutral-dark md:col-span-2">Deskripsi<textarea rows={3} value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} className={`${inputClass} mt-1`} /></label>
           <div className="flex items-center gap-4 md:col-span-2">
             <img src={editing.image} alt="" className="size-16 rounded-[10px] object-cover" />
@@ -385,6 +389,8 @@ function ProductManager() {
                   <div className="flex items-center gap-3">
                     <img src={p.image} alt="" className="size-11 rounded-[8px] object-cover" />
                     <span className="font-semibold text-neutral-dark">{p.name}</span>
+                    {p.stock === 0 && <span className="rounded-full bg-accent-red/10 px-2 py-0.5 text-xs font-semibold text-accent-red">Habis</span>}
+                    {p.stock > 0 && <span className="text-xs text-neutral-dark/55">Stok {p.stock}</span>}
                   </div>
                 </td>
                 <td className="p-4 text-neutral-dark/70">{categoryLabel(p.category)}</td>
