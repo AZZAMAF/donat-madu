@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Icon from '../components/Icon'
 import PasswordInput from '../components/PasswordInput'
+import ActivityLog from '../components/ActivityLog'
 import ReviewManager from '../components/ReviewManager'
 import SalesReport from '../components/SalesReport'
 import StatusBadge from '../components/StatusBadge'
@@ -22,6 +23,7 @@ const TABS = [
   { id: 'laporan', label: 'Laporan', icon: 'chart' },
   { id: 'voucher', label: 'Voucher', icon: 'tag' },
   { id: 'ulasan', label: 'Ulasan', icon: 'star' },
+  { id: 'aktivitas', label: 'Aktivitas', icon: 'clock' },
 ]
 
 // Dashboard admin punya route sendiri (/admin) dan tampilan terpisah dari toko.
@@ -94,6 +96,7 @@ export default function AdminPage() {
         {tab === 'voucher' && <VoucherManager />}
         {tab === 'ulasan' && <ReviewManager />}
         {tab === 'laporan' && <SalesReport />}
+        {tab === 'aktivitas' && <ActivityLog />}
       </div>
       <Toast />
     </div>

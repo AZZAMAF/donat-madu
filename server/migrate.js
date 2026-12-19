@@ -12,6 +12,7 @@ const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url))
 const REPEATABLE_FILES = [
   'add-rate-limit.sql',
   'add-reviews.sql',
+  'add-admin-logs.sql',
   'add-saved-items.sql',
   // Mengisi voucher bawaan, tanpa menimpa voucher yang sudah ada.
   'add-vouchers.sql',

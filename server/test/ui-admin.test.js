@@ -166,6 +166,15 @@ test('tab Laporan menampilkan angka penjualan dan bisa mengunduh CSV', { skip },
   assert.match(download.suggestedFilename(), /^laporan-\d{4}-\d{2}-\d{2}-sampai-\d{4}-\d{2}-\d{2}\.csv$/)
 })
 
+test('tab Aktivitas menampilkan perubahan status yang tadi dilakukan admin', { skip }, async () => {
+  await page.goto(APP_URL + '/admin')
+  await page.getByRole('tab', { name: 'Aktivitas' }).click()
+  await page.getByRole('cell', { name: /Ubah status pesanan/ }).first().waitFor()
+  await page.getByLabel('Jenis').selectOption('voucher')
+  await page.getByRole('cell', { name: /voucher/i }).first().waitFor()
+  assert.equal(await page.getByRole('cell', { name: /Ubah status pesanan/ }).count(), 0)
+})
+
 test('tidak ada error di console browser', { skip }, () => {
   assert.deepEqual(browserErrors, [])
 })
