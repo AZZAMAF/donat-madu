@@ -102,6 +102,8 @@ export function ShopProvider({ children }) {
       price: product.price,
       category: product.category,
       image: product.image,
+      // null artinya stok tidak dibatasi.
+      stock: product.stock,
     }
     const result = product.id
       ? await adminRequest(`/menu/${product.id}`, 'PUT', body)

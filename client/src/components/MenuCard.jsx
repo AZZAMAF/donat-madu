@@ -32,7 +32,11 @@ export default function MenuCard({ item, onAddToCart }) {
 
         {/* Baris bawah: harga di kiri, aksi di kanan (seperti Figma). */}
         <div className="mt-auto flex items-center justify-between gap-3">
-          <strong className="text-lg font-bold text-neutral-dark">{formatRupiah(item.price)}</strong>
+          <div>
+            <strong className="text-lg font-bold text-neutral-dark">{formatRupiah(item.price)}</strong>
+            {item.stock === 0 && <p className="text-xs font-semibold text-accent-red">Habis</p>}
+            {item.stock > 0 && item.stock <= 5 && <p className="text-xs font-semibold text-accent-dark">Sisa {item.stock}</p>}
+          </div>
           <div className="flex items-center gap-2">
             <Link to={`/menu/${item.id}`} className="grid h-11 place-items-center rounded-full border border-neutral-dark/15 px-4 text-sm font-semibold text-neutral-dark transition hover:border-primary hover:bg-primary/15">
               Detail
@@ -40,8 +44,9 @@ export default function MenuCard({ item, onAddToCart }) {
             <button
               type="button"
               onClick={() => onAddToCart(item)}
-              aria-label={`Tambah ${item.name} ke keranjang`}
-              className="grid size-11 place-items-center rounded-full bg-primary text-neutral-dark shadow-[0_4px_12px_rgba(242,168,29,0.4)] transition hover:scale-105 hover:bg-primary-dark"
+              disabled={item.stock === 0}
+              aria-label={item.stock === 0 ? `${item.name} habis` : `Tambah ${item.name} ke keranjang`}
+              className="grid size-11 disabled:cursor-not-allowed disabled:opacity-40 place-items-center rounded-full bg-primary text-neutral-dark shadow-[0_4px_12px_rgba(242,168,29,0.4)] transition hover:scale-105 hover:bg-primary-dark"
             >
               <Icon name="plus" className="size-5" />
             </button>
