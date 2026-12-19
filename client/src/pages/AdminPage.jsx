@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import Icon from '../components/Icon'
 import PasswordInput from '../components/PasswordInput'
 import ReviewManager from '../components/ReviewManager'
+import SalesReport from '../components/SalesReport'
 import StatusBadge from '../components/StatusBadge'
 import Toast from '../components/Toast'
 import VoucherManager from '../components/VoucherManager'
@@ -18,6 +19,7 @@ const TABS = [
   { id: 'ringkasan', label: 'Ringkasan', icon: 'chart' },
   { id: 'produk', label: 'Produk', icon: 'box' },
   { id: 'pesanan', label: 'Pesanan', icon: 'bag' },
+  { id: 'laporan', label: 'Laporan', icon: 'chart' },
   { id: 'voucher', label: 'Voucher', icon: 'tag' },
   { id: 'ulasan', label: 'Ulasan', icon: 'star' },
 ]
@@ -91,6 +93,7 @@ export default function AdminPage() {
         {tab === 'pesanan' && <OrderManager initialFilter={orderFilter} reloadKey={reloadKey} />}
         {tab === 'voucher' && <VoucherManager />}
         {tab === 'ulasan' && <ReviewManager />}
+        {tab === 'laporan' && <SalesReport />}
       </div>
       <Toast />
     </div>

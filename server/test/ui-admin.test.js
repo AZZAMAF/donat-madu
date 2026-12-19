@@ -152,6 +152,20 @@ test('admin menambah voucher, lalu memperpanjangnya, dan voucher tampil di halam
   }
 })
 
+test('tab Laporan menampilkan angka penjualan dan bisa mengunduh CSV', { skip }, async () => {
+  await page.goto(APP_URL + '/admin')
+  await page.getByRole('tab', { name: 'Laporan' }).click()
+  await page.getByRole('button', { name: '30 hari' }).click()
+  await page.getByText('Pendapatan per hari').waitFor()
+  await page.getByText('Donat terjual').waitFor()
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCREENSHOT_DIR + '/laporan.png', fullPage: true })
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Unduh CSV' }).click(),
+  ])
+  assert.match(download.suggestedFilename(), /^laporan-\d{4}-\d{2}-\d{2}-sampai-\d{4}-\d{2}-\d{2}\.csv$/)
+})
+
 test('tidak ada error di console browser', { skip }, () => {
   assert.deepEqual(browserErrors, [])
 })

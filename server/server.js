@@ -1481,6 +1481,138 @@ function sinceJakartaDaysSql(days) {
 
 // Rentang waktu tab Ringkasan, dihitung per hari kalender dengan jam Jakarta.
 // Isinya potongan SQL yang ditulis di kode ini sendiri, jadi aman dipakai langsung di query.
+// true kalau text berbentuk YYYY-MM-DD dan ada di kalender.
+// new Date('2099-02-30') menjadi 2 Maret, jadi hasilnya dibandingkan lagi dengan teks aslinya.
+function isCalendarDate(text) {
+  const date = new Date(text + 'T00:00:00Z')
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text
+}
+
+// ---- LAPORAN PENJUALAN ----
+// Laporan memakai aturan pendapatan yang sama dengan tab Ringkasan (EARNED_ORDER_SQL): COD yang selesai,
+// atau pesanan online yang lunas, dan tidak dibatalkan. Tanggal pesanan dihitung dengan jam Jakarta.
+const REPORT_MAX_DAYS = 366
+const REPORT_DATE_SQL = "(orders.created_at AT TIME ZONE 'Asia/Jakarta')::date"
+
+// Membaca ?from=YYYY-MM-DD&to=YYYY-MM-DD. Hasil { from, to } atau { message } kalau tidak valid.
+function readReportRange(query) {
+  const from = String(query.from || '')
+  const to = String(query.to || '')
+  if (!isCalendarDate(from) || !isCalendarDate(to)) return { message: 'Tanggal laporan tidak valid.' }
+  if (from > to) return { message: 'Tanggal awal harus sebelum tanggal akhir.' }
+  const days = (Date.parse(to) - Date.parse(from)) / 86400000 + 1
+  if (days > REPORT_MAX_DAYS) return { message: `Laporan paling panjang ${REPORT_MAX_DAYS} hari.` }
+  return { from, to }
+}
+
+// GET /api/admin/report?from=2026-12-01&to=2026-12-31: total, per hari, per donat, dan per cara bayar.
+// Hari tanpa penjualan tetap ada (nilainya 0), supaya grafik tidak melompati tanggal.
+app.get('/api/admin/report', async (req, res) => {
+  const range = readReportRange(req.query)
+  if (range.message) return res.status(400).json({ message: range.message })
+  const params = [range.from, range.to]
+  const where = `${REPORT_DATE_SQL} BETWEEN $1::date AND $2::date AND ${EARNED_ORDER_SQL}`
+  try {
+    const totals = await pool.query(
+      `SELECT count(*)::int AS orders, COALESCE(sum(total), 0)::bigint AS revenue,
+              COALESCE(sum(discount), 0)::bigint AS discount
+       FROM orders WHERE ${where}`,
+      params
+    )
+    const items = await pool.query(
+      `SELECT COALESCE(sum(order_items.quantity), 0)::int AS items
+       FROM order_items JOIN orders ON orders.id = order_items.order_id WHERE ${where}`,
+      params
+    )
+    const days = await pool.query(
+      `SELECT to_char(day, 'YYYY-MM-DD') AS date, count(orders.id)::int AS orders, COALESCE(sum(orders.total), 0)::bigint AS revenue
+       FROM generate_series($1::date, $2::date, interval '1 day') AS day
+       LEFT JOIN orders ON ${REPORT_DATE_SQL} = day::date AND ${EARNED_ORDER_SQL}
+       GROUP BY day ORDER BY day`,
+      params
+    )
+    // Dikelompokkan per produk. Pendapatan per donat memakai harga saat dibeli (order_items.price), sebelum diskon.
+    const products = await pool.query(
+      `SELECT menu_items.id, menu_items.name, sum(order_items.quantity)::int AS quantity,
+              sum(order_items.quantity * order_items.price)::bigint AS revenue
+       FROM order_items
+       JOIN orders ON orders.id = order_items.order_id
+       JOIN menu_items ON menu_items.id = order_items.menu_item_id
+       WHERE ${where}
+       GROUP BY menu_items.id, menu_items.name
+       ORDER BY quantity DESC, revenue DESC, menu_items.name`,
+      params
+    )
+    const payments = await pool.query(
+      `SELECT payment_method AS method, count(*)::int AS orders, sum(total)::bigint AS revenue
+       FROM orders WHERE ${where} GROUP BY payment_method ORDER BY revenue DESC`,
+      params
+    )
+    const total = totals.rows[0]
+    const orderCount = total.orders
+    // Library pg mengirim bigint sebagai teks. Rupiah aman diubah ke Number.
+    res.json({
+      from: range.from,
+      to: range.to,
+      totals: {
+        orders: orderCount,
+        revenue: Number(total.revenue),
+        discount: Number(total.discount),
+        items: items.rows[0].items,
+        averageOrder: orderCount > 0 ? Math.round(Number(total.revenue) / orderCount) : 0,
+      },
+      days: days.rows.map((row) => ({ date: row.date, orders: row.orders, revenue: Number(row.revenue) })),
+      products: products.rows.map((row) => ({ id: row.id, name: row.name, quantity: row.quantity, revenue: Number(row.revenue) })),
+      payments: payments.rows.map((row) => ({ method: row.method, orders: row.orders, revenue: Number(row.revenue) })),
+    })
+  } catch (error) {
+    console.error('Gagal membuat laporan:', error)
+    res.status(500).json({ message: 'Gagal memuat laporan.' })
+  }
+})
+
+// Satu sel CSV. Tanda kutip digandakan, dan sel yang diawali = + - @ diberi ' di depannya,
+// supaya nama pembeli seperti "=HYPERLINK(...)" tidak dijalankan sebagai rumus di Excel.
+function csvCell(value) {
+  let text = value === null || value === undefined ? '' : String(value)
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text
+  return `"${text.replace(/"/g, '""')}"`
+}
+
+// GET /api/admin/report.csv?from=...&to=...: satu baris per pesanan yang dihitung di laporan, untuk dibuka di Excel.
+app.get('/api/admin/report.csv', async (req, res) => {
+  const range = readReportRange(req.query)
+  if (range.message) return res.status(400).json({ message: range.message })
+  try {
+    const result = await pool.query(
+      `SELECT orders.order_code, to_char(orders.created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI') AS waktu,
+              orders.customer_name, orders.payment_method, orders.delivery_method, orders.voucher_code,
+              orders.subtotal, orders.shipping_fee, orders.discount, orders.total,
+              (SELECT string_agg(order_items.item_name || ' x' || order_items.quantity, '; ' ORDER BY order_items.id)
+               FROM order_items WHERE order_items.order_id = orders.id) AS isi
+       FROM orders
+       WHERE ${REPORT_DATE_SQL} BETWEEN $1::date AND $2::date AND ${EARNED_ORDER_SQL}
+       ORDER BY orders.created_at, orders.id`,
+      [range.from, range.to]
+    )
+    const header = ['Kode Pesanan', 'Waktu (WIB)', 'Nama Pembeli', 'Pembayaran', 'Pengiriman', 'Voucher', 'Isi', 'Subtotal', 'Ongkir', 'Diskon', 'Total']
+    const lines = [header.map(csvCell).join(',')]
+    for (const row of result.rows) {
+      lines.push([
+        row.order_code, row.waktu, row.customer_name, row.payment_method, row.delivery_method, row.voucher_code, row.isi,
+        row.subtotal, row.shipping_fee, row.discount, row.total,
+      ].map(csvCell).join(','))
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8')
+    res.setHeader('Content-Disposition', `attachment; filename="laporan-${range.from}-sampai-${range.to}.csv"`)
+    // \uFEFF (BOM) membuat Excel membaca file sebagai UTF-8, jadi huruf seperti "é" tidak rusak.
+    res.send('\uFEFF' + lines.join('\r\n') + '\r\n')
+  } catch (error) {
+    console.error('Gagal membuat CSV laporan:', error)
+    res.status(500).json({ message: 'Gagal membuat file laporan.' })
+  }
+})
+
 const SUMMARY_RANGES = {
   'hari-ini': sinceJakartaDaysSql(1),
   '7-hari': sinceJakartaDaysSql(7),
@@ -1753,9 +1885,7 @@ function readVoucherInput(body) {
   if (!isWholeNumber(minSpend)) {
     return { message: 'Minimal belanja harus angka bulat 0 atau lebih.' }
   }
-  // Tanggal harus ada di kalender. new Date('2099-02-30') menjadi 2 Maret, jadi hasilnya dibandingkan lagi.
-  const date = new Date(validUntil + 'T00:00:00Z')
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(validUntil) || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== validUntil) {
+  if (!isCalendarDate(validUntil)) {
     return { message: 'Tanggal berakhir tidak valid.' }
   }
   if (!/^#[0-9A-Fa-f]{6}$/.test(color)) {
