@@ -13,6 +13,15 @@ export function isVoucherActive(voucher, now = new Date()) {
   return today <= voucher.validUntil
 }
 
+// Slide promo yang vouchernya masih ada dan masih berlaku. Slide dengan kode yang tidak ada di daftar
+// voucher ikut disembunyikan, supaya pembeli tidak menyalin kode yang pasti ditolak server.
+export function getActivePromoSlides(slides, vouchers, now = new Date()) {
+  return slides.filter((slide) => {
+    const voucher = vouchers.find((v) => v.code === slide.code)
+    return voucher !== undefined && isVoucherActive(voucher, now)
+  })
+}
+
 // Cek apakah voucher boleh dipakai untuk subtotal tertentu.
 export function checkVoucher(code, subtotal) {
   const voucher = findVoucher(code)

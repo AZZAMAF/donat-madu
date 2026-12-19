@@ -5,7 +5,7 @@ import MenuCard from '../components/MenuCard'
 import PageShell from '../components/PageShell'
 import { useShop } from '../context/ShopContext'
 import { PROMO_PROGRAMS, PROMO_SLIDES, VOUCHER_TYPE_LABELS, VOUCHERS } from '../data/vouchers'
-import { isVoucherActive } from '../utils/order'
+import { getActivePromoSlides, isVoucherActive } from '../utils/order'
 import { formatRupiah } from '../utils/format'
 
 const FILTERS = ['Semua', ...Object.keys(VOUCHER_TYPE_LABELS)]
@@ -20,6 +20,7 @@ export default function PromoPage() {
   const highlighted = decodeURIComponent(hash.slice(1))
   // Voucher yang sudah lewat tanggal berlakunya tidak ditampilkan, karena server akan menolaknya.
   const activeVouchers = VOUCHERS.filter((v) => isVoucherActive(v))
+  const promoSlides = getActivePromoSlides(PROMO_SLIDES, VOUCHERS)
   const flash = activeVouchers.find((v) => v.flash)
   const regular = activeVouchers.filter((v) => !v.flash)
   const shown = filter === 'Semua' ? regular : regular.filter((v) => v.type === filter)
@@ -49,9 +50,9 @@ export default function PromoPage() {
       {flash && <FlashBanner voucher={flash} selected={voucherCode === flash.code} onApply={applyCode} />}
 
       {/* Promo unggulan: sama dengan slide di landing page. Klik slide di landing langsung lompat ke sini. */}
-      <h2 className="mb-6 mt-14 font-headline text-3xl text-neutral-dark">Promo Unggulan</h2>
+      {promoSlides.length > 0 && <h2 className="mb-6 mt-14 font-headline text-3xl text-neutral-dark">Promo Unggulan</h2>}
       <div className="grid gap-5 md:grid-cols-2">
-        {PROMO_SLIDES.map((promo) => {
+        {promoSlides.map((promo) => {
           const selected = voucherCode === promo.code
           return (
             <article
