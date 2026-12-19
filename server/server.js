@@ -765,9 +765,15 @@ async function changeAddresses(userId, work) {
 
 app.use('/api/addresses', requireLogin)
 
+// true kalau teks berupa id yang bisa ada di database: angka bulat 1 sampai batas kolom INTEGER (2147483647).
+// Angka yang lebih besar membuat PostgreSQL error "out of range", jadi dijawab 404 sebelum sampai ke query.
+function isDatabaseId(text) {
+  return /^\d{1,10}$/.test(text) && Number(text) >= 1 && Number(text) <= 2147483647
+}
+
 // Id alamat di alamat URL harus angka. Tanpa ini, /api/addresses/abc membuat query error (500).
 app.use('/api/addresses/:id', (req, res, next) => {
-  if (!/^\d+$/.test(req.params.id)) {
+  if (!isDatabaseId(req.params.id)) {
     return res.status(404).json({ message: 'Alamat tidak ditemukan.' })
   }
   next()
@@ -1215,7 +1221,7 @@ app.patch('/api/admin/orders/:orderCode/status', async (req, res) => {
 
 // Id produk di alamat harus angka. Tanpa ini, alamat seperti /api/admin/menu/abc membuat query error (500).
 app.use('/api/admin/menu/:id', (req, res, next) => {
-  if (!/^\d+$/.test(req.params.id)) {
+  if (!isDatabaseId(req.params.id)) {
     return res.status(404).json({ message: 'Produk tidak ditemukan.' })
   }
   next()

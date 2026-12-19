@@ -90,6 +90,9 @@ describe('produk', () => {
   test('id produk bukan angka dijawab 404, bukan 500', async () => {
     const result = await request('DELETE', '/api/admin/menu/abc', { user: admin })
     assert.equal(result.status, 404)
+    // Angka yang lebih besar dari batas kolom INTEGER juga dianggap tidak ada.
+    const tooBig = await request('DELETE', '/api/admin/menu/99999999999', { user: admin })
+    assert.equal(tooBig.status, 404)
   })
 
   test('produk yang dihapus hilang dari menu dan tidak bisa dipesan', async () => {
@@ -227,6 +230,13 @@ describe('alamat', () => {
     assert.equal(countDefault(result.body.addresses), 1)
   })
 
+  test('id alamat bukan angka atau terlalu besar dijawab 404, bukan 500', async () => {
+    for (const id of ['abc', '99999999999']) {
+      const result = await request('DELETE', `/api/addresses/${id}`, { user: buyer })
+      assert.equal(result.status, 404, id)
+    }
+  })
+
   test('isi alamat yang salah ditolak', async () => {
     for (const body of [{ ...address, label: 'Villa' }, { ...address, address: 'pendek' }, { ...address, phone: '<b>1</b>' }]) {
       const result = await request('POST', '/api/addresses', { user: otherBuyer, body: body })
@@ -259,6 +269,25 @@ describe('data diri', () => {
     const saved = await pool.query('SELECT role, email FROM "user" WHERE id = $1', [buyer.id])
     assert.equal(saved.rows[0].role, 'customer')
     assert.equal(saved.rows[0].email, buyer.email)
+  })
+})
+
+describe('daftar akun', () => {
+  test('nama dan nomor HP yang salah ditolak saat daftar', async () => {
+    const base = { email: `tes-daftar-${Date.now()}@example.test`, password: 'rahasia-tes-123' }
+    for (const body of [{ ...base, name: 'x'.repeat(200) }, { ...base, name: 'Pembeli Tes', phone: '<b>1</b>' }]) {
+      const result = await request('POST', '/api/auth/sign-up/email', { body: body })
+      assert.equal(result.status, 400, JSON.stringify(body))
+    }
+    const saved = await pool.query('SELECT id FROM "user" WHERE email = $1', [base.email])
+    assert.equal(saved.rowCount, 0)
+  })
+
+  test('nama dan nomor HP disimpan tanpa spasi di awal dan akhir', async () => {
+    const result = await request('POST', '/api/auth/update-user', { user: otherBuyer, body: { name: '  Pembeli Rapi  ', phone: ' 0812 ' } })
+    assert.equal(result.status, 200)
+    const saved = await pool.query('SELECT name, phone FROM "user" WHERE id = $1', [otherBuyer.id])
+    assert.deepEqual(saved.rows[0], { name: 'Pembeli Rapi', phone: '0812' })
   })
 })
 
