@@ -1,7 +1,7 @@
 import { betterAuth } from 'better-auth'
 import { APIError } from 'better-auth/api'
 import { CLIENT_URL } from './config.js'
-import { sendEmail } from './mailer.js'
+import { sendEmailInBackground } from './mailer.js'
 import pool from './db.js'
 
 // Tanpa secret sendiri, cookie login bisa dipalsukan. Jadi server lebih baik berhenti daripada jalan tanpa ini.
@@ -50,10 +50,12 @@ export const auth = betterAuth({
     enabled: true,
     // Password pendek mudah ditebak. Angka ini harus sama dengan pengecekan di LoginPage.jsx.
     minPasswordLength: 8,
+    // Email dikirim tanpa ditunggu: kalau ditunggu, jawaban untuk email terdaftar lebih lambat,
+    // jadi orang bisa menebak email mana yang punya akun. Email yang gagal hanya dicatat di terminal.
     // Lupa password: link reset dikirim ke email (lihat mailer.js). Link berlaku 1 jam dan hanya bisa dipakai sekali.
     // url mengarah ke server, lalu server mengarahkan pembeli ke halaman /reset-password di website.
-    sendResetPassword: async ({ user, url }) => {
-      await sendEmail({
+    sendResetPassword: ({ user, url }) => {
+      sendEmailInBackground({
         to: user.email,
         subject: 'Reset password Madu Donut',
         text: `Halo ${user.name},\n\nBuka link ini untuk membuat password baru (berlaku 1 jam):\n${url}\n\n`
@@ -69,8 +71,8 @@ export const auth = betterAuth({
   emailVerification: {
     sendOnSignUp: true,
     autoSignInAfterVerification: true,
-    sendVerificationEmail: async ({ user, url }) => {
-      await sendEmail({
+    sendVerificationEmail: ({ user, url }) => {
+      sendEmailInBackground({
         to: user.email,
         subject: 'Verifikasi email Madu Donut',
         text: `Halo ${user.name},\n\nBuka link ini untuk memverifikasi email kamu (berlaku 1 jam):\n${url}`,

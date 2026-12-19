@@ -1231,6 +1231,8 @@ app.patch('/api/admin/orders/:orderCode/status', async (req, res) => {
       return res.status(400).json({ message: 'Pesanan yang sudah dibatalkan tidak bisa diubah lagi.' })
     }
 
+    // Hasil UPDATE di bawah. rowCount 0 artinya pesanan baru saja dibatalkan orang lain, jadi tidak ada yang berubah.
+    let changed
     if (newStatus === 'dibatalkan') {
       // Cek pembayaran dulu, karena pembeli mungkin sudah membayar tapi kabarnya belum sampai.
       const paymentStatus = await updatePaymentStatus(order)
@@ -1247,7 +1249,7 @@ app.patch('/api/admin/orders/:orderCode/status', async (req, res) => {
       // Supaya tidak terlupa, pesanan yang uangnya sudah diterima dicatat 'perlu' refund:
       // online yang lunas, atau COD yang sudah selesai (uang tunai sudah dibayar ke kurir atau toko).
       // Di sebelah kanan SET, kolom masih berisi nilai lama, jadi fulfillment_status di sini status sebelum batal.
-      await pool.query(
+      changed = await pool.query(
         `UPDATE orders
          SET fulfillment_status = 'dibatalkan',
              status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END,
@@ -1268,14 +1270,14 @@ app.patch('/api/admin/orders/:orderCode/status', async (req, res) => {
         }
       }
       // Syarat <> 'dibatalkan' menjaga pesanan yang baru saja dibatalkan pembeli tidak hidup lagi.
-      await pool.query(
+      changed = await pool.query(
         "UPDATE orders SET fulfillment_status = $1 WHERE id = $2 AND fulfillment_status <> 'dibatalkan'",
         [newStatus, order.id]
       )
     }
 
-    // Pembeli dikabari hanya kalau statusnya benar-benar berganti.
-    if (newStatus !== order.fulfillment_status) {
+    // Pembeli dikabari hanya kalau statusnya benar-benar berganti dan tersimpan.
+    if (newStatus !== order.fulfillment_status && changed.rowCount === 1) {
       notifyBuyer(pool, order.id, 'status')
     }
 
