@@ -1,5 +1,5 @@
 import { createAuthClient } from 'better-auth/client'
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { API_URL, STORAGE_KEYS } from '../data/store'
 import useLocalStorage from '../hooks/useLocalStorage'
 import { getFulfillmentCode, toClientOrder } from '../utils/order'
@@ -270,6 +270,131 @@ export function ShopProvider({ children }) {
   if (account) {
     user = { ...account, addresses: addresses }
   }
+
+  // --- KERANJANG DAN WISHLIST DI AKUN ---
+  // Belum masuk: keranjang dan wishlist hanya ada di localStorage.
+  // Baru masuk atau daftar: isi browser digabung dengan isi akun (jumlah donat yang sama dijumlahkan),
+  // lalu hasilnya disimpan ke akun. Setelah itu setiap perubahan ikut disimpan ke akun.
+  // Keluar: keranjang dan wishlist di browser dikosongkan, karena isinya milik akun tadi.
+  // savedItemsOwner mencatat akun pemilik isi browser. Kalau sama dengan akun yang masuk (misalnya setelah refresh),
+  // isi browser hanya salinan isi akun, jadi tidak digabung supaya jumlahnya tidak dobel.
+  const [savedItemsOwner, setSavedItemsOwner] = useLocalStorage(STORAGE_KEYS.savedItemsOwner, null)
+  // Id akun yang isinya sudah selesai digabung. Selama belum, perubahan keranjang tidak dikirim ke server.
+  const syncedUserId = useRef(null)
+  // Tanda "ada perubahan yang belum sampai ke server", disimpan langsung di localStorage supaya tidak memicu render.
+  // Perubahan dikirim 400 ms setelah terjadi. Kalau halaman ditutup atau pindah sebelum itu, tanda ini tetap ada,
+  // dan saat halaman dibuka lagi isi browser dipakai, bukan isi akun yang belum sempat diperbarui.
+  const isUnsaved = (key) => localStorage.getItem(key) === 'true'
+  const setUnsaved = (key, value) => (value ? localStorage.setItem(key, 'true') : localStorage.removeItem(key))
+  const accountId = account?.id ?? null
+  useEffect(() => {
+    if (isSessionLoading) return
+    if (!accountId) {
+      // Baru saja keluar, atau isi browser milik akun yang session-nya sudah habis.
+      if (syncedUserId.current !== null || savedItemsOwner !== null) {
+        setCart([])
+        setWishlist([])
+        setSavedItemsOwner(null)
+        setUnsaved(STORAGE_KEYS.cartUnsaved, false)
+        setUnsaved(STORAGE_KEYS.wishlistUnsaved, false)
+        syncedUserId.current = null
+      }
+      return
+    }
+    // Daftar menu dibutuhkan untuk nama, harga, dan gambar donat di keranjang akun.
+    if (loading || syncedUserId.current === accountId) return
+
+    // Isi browser saat penggabungan dimulai. Kalau isi browser hanya salinan isi akun (setelah refresh),
+    // yang ditambahkan ke isi akun hanya perubahan sejak saat ini. Kalau isi browser milik pengunjung,
+    // semuanya ditambahkan. Dengan begitu donat yang ditambahkan selagi menunggu server tidak hilang.
+    const isGuestCopy = savedItemsOwner !== accountId
+    // Isi browser milik akun ini yang punya perubahan belum terkirim: isi browser yang dipakai.
+    const keepLocalCart = !isGuestCopy && isUnsaved(STORAGE_KEYS.cartUnsaved)
+    const keepLocalWishlist = !isGuestCopy && isUnsaved(STORAGE_KEYS.wishlistUnsaved)
+    const startCart = isGuestCopy ? [] : cart
+    const startWishlist = isGuestCopy ? [] : wishlist
+
+    let ignore = false
+    const mergeSavedItems = async () => {
+      const result = await apiRequest('/api/saved-items', 'GET')
+      if (ignore || !result.ok) return
+      syncedUserId.current = accountId
+      setSavedItemsOwner(accountId)
+      setCart((current) => {
+        const quantities = new Map()
+        if (keepLocalCart) {
+          for (const item of current) quantities.set(item.id, item.qty)
+        } else {
+          for (const item of result.data.cart) quantities.set(item.id, item.qty)
+          // Tambahan dari browser: semua isi milik pengunjung, atau perubahan sejak penggabungan dimulai.
+          for (const item of current) {
+            const before = startCart.find((c) => c.id === item.id)?.qty ?? 0
+            if (item.qty > before) quantities.set(item.id, (quantities.get(item.id) || 0) + item.qty - before)
+          }
+        }
+        const merged = []
+        for (const [id, qty] of quantities) {
+          const product = products.find((p) => p.id === id)
+          // Donat yang sudah tidak dijual dibuang dari keranjang.
+          if (!product || product.stock === 0) continue
+          const maxQty = product.stock === null || product.stock === undefined ? 99 : Math.min(99, product.stock)
+          merged.push({ id, name: product.name, price: product.price, image: product.image, qty: Math.min(qty, maxQty) })
+        }
+        return merged
+      })
+      setWishlist((current) => {
+        if (keepLocalWishlist) return current.filter((id) => products.some((p) => p.id === id))
+        const added = current.filter((id) => !startWishlist.includes(id))
+        return [...new Set([...result.data.wishlist, ...added])].filter((id) => products.some((p) => p.id === id))
+      })
+    }
+    mergeSavedItems()
+    return () => {
+      ignore = true
+    }
+    // Hanya diulang saat akun berganti atau menu selesai dimuat. cart dan wishlist dibaca sekali saat penggabungan.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountId, isSessionLoading, loading])
+
+  // Menyimpan keranjang ke akun setiap kali isinya berubah, setelah penggabungan selesai.
+  // Ditunda 400 ms, supaya menekan + lima kali cepat hanya mengirim satu request.
+  useEffect(() => {
+    if (!accountId || syncedUserId.current !== accountId) return
+    setUnsaved(STORAGE_KEYS.cartUnsaved, true)
+    // ignore: perubahan yang lebih baru sudah menunggu, jadi tanda belum-terkirim jangan dihapus dulu.
+    let ignore = false
+    const timer = setTimeout(() => {
+      apiRequest('/api/cart', 'PUT', { items: cart.map((item) => ({ id: item.id, qty: item.qty })) })
+        .then((result) => {
+          if (!result.ok) return console.error('Keranjang gagal disimpan ke akun:', result.message)
+          if (!ignore) setUnsaved(STORAGE_KEYS.cartUnsaved, false)
+        })
+    }, 400)
+    return () => {
+      ignore = true
+      clearTimeout(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cart, accountId])
+
+  // Sama seperti di atas, untuk wishlist.
+  useEffect(() => {
+    if (!accountId || syncedUserId.current !== accountId) return
+    setUnsaved(STORAGE_KEYS.wishlistUnsaved, true)
+    let ignore = false
+    const timer = setTimeout(() => {
+      apiRequest('/api/wishlist', 'PUT', { ids: wishlist })
+        .then((result) => {
+          if (!result.ok) return console.error('Wishlist gagal disimpan ke akun:', result.message)
+          if (!ignore) setUnsaved(STORAGE_KEYS.wishlistUnsaved, false)
+        })
+    }, 400)
+    return () => {
+      ignore = true
+      clearTimeout(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wishlist, accountId])
 
   // Mengambil alamat setiap kali akun berganti (login, logout, atau selesai membaca session).
   // Kapan jalan: setelah session selesai dibaca, lalu setiap kali email akun berubah.

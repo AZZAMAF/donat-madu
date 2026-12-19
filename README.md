@@ -105,6 +105,12 @@ psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-vouchers.sql
 ```
 
+**Database lama yang dibuat sebelum keranjang tersimpan di akun** perlu menjalankan `add-saved-items.sql` sekali. File ini aman dijalankan berkali-kali.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-saved-items.sql
+```
+
 **Semua database** sebaiknya menjalankan `add-indexes.sql`, supaya daftar pesanan tetap cepat saat pesanannya sudah banyak. File ini aman dijalankan berkali-kali.
 
 ```bash
@@ -374,7 +380,10 @@ Alamat `/api/auth/...` disediakan Better Auth. Library ini juga punya alamat baw
 
 ## Batasan yang perlu diketahui
 
-Produk, voucher, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersimpan di database. Yang masih di `localStorage` hanya keranjang, wishlist, dan voucher yang dipilih.
+Produk, voucher, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersimpan di database.
+
+- Keranjang dan wishlist: pengunjung yang belum masuk memakai `localStorage`. Saat masuk atau daftar, isi browser digabung ke akun (jumlah donat yang sama dijumlahkan, tabel `cart_items` dan `wishlist_items`), lalu setiap perubahan ikut disimpan ke akun. Akun yang sama di HP atau browser lain melihat isi yang sama. Setelah keluar, keranjang dan wishlist di browser dikosongkan, tapi isi akun tetap ada.
+- Voucher yang dipilih masih hanya di `localStorage`.
 
 - Login Google dan Midtrans baru aktif kalau kuncinya diisi di `.env`. Tanpa itu, tombol Google tidak tampil dan pembayaran memakai simulasi.
 - Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya dikembalikan toko di luar website, lalu admin menekan "Tandai sudah refund".
