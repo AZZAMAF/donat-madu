@@ -266,9 +266,15 @@ export function ShopProvider({ children }) {
         if (data) {
           // Cara masuk akun ini: 'google' kalau hanya terhubung dengan Google, selain itu 'email'.
           // Dipakai halaman profil untuk menulis "Masuk dengan Google".
-          const { data: linkedAccounts } = await authClient.listAccounts()
-          const providers = (linkedAccounts || []).map((item) => item.providerId)
-          const provider = providers.includes('google') && !providers.includes('credential') ? 'google' : 'email'
+          // Kalau daftar akun gagal dibaca, pengguna tetap dianggap masuk, hanya tulisannya 'email'.
+          let provider = 'email'
+          try {
+            const { data: linkedAccounts } = await authClient.listAccounts()
+            const providers = (linkedAccounts || []).map((item) => item.providerId)
+            if (providers.includes('google') && !providers.includes('credential')) provider = 'google'
+          } catch (accountsError) {
+            console.error('Gagal membaca cara masuk akun:', accountsError)
+          }
           setAccount({ ...data.user, provider: provider })
         }
       } catch (sessionError) {

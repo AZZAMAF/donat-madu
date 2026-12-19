@@ -85,8 +85,8 @@ export const auth = betterAuth({
 
   // Login Google. Alamat kembalinya https://ALAMAT_SERVER/api/auth/callback/google,
   // dan harus didaftarkan di Google Cloud Console. Email dari Google sudah terverifikasi.
-  // Kalau email Google sama dengan akun email yang sudah ada, keduanya digabung menjadi satu akun
-  // (aturan bawaan Better Auth, karena Google menjamin email itu milik pemiliknya).
+  // Kalau email Google sama dengan akun email yang sudah ada, keduanya digabung menjadi satu akun,
+  // hanya kalau email akun lama sudah diverifikasi (requireLocalEmailVerified, bawaan Better Auth: true).
   socialProviders: GOOGLE_LOGIN_ENABLED
     ? { google: { clientId: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET } }
     : {},

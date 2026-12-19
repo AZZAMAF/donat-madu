@@ -211,7 +211,7 @@ Tombol "Lanjutkan dengan Google" di halaman masuk hanya tampil kalau `GOOGLE_CLI
 2. Di "Authorized redirect URIs", isi `http://localhost:3001/api/auth/callback/google` (ganti dengan alamat server kalau sudah online).
 3. Salin Client ID dan Client Secret ke `server/.env`, lalu restart server.
 
-Akun baru dibuat otomatis saat pertama kali masuk dengan Google, dan emailnya langsung terverifikasi. Kalau emailnya sama dengan akun email yang sudah ada, keduanya menjadi satu akun.
+Akun baru dibuat otomatis saat pertama kali masuk dengan Google, dan emailnya langsung terverifikasi. Kalau emailnya sama dengan akun email yang sudah ada, keduanya menjadi satu akun, tapi hanya kalau email akun lama itu sudah diverifikasi. Kalau belum, login Google ditolak dan kembali ke halaman masuk. Aturan ini mencegah orang membuat akun dengan email orang lain lebih dulu, lalu ikut masuk ke akun itu saat pemiliknya login dengan Google.
 
 ## Alur checkout
 
