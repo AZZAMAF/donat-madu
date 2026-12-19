@@ -880,7 +880,7 @@ async function loadSavedItems(userId) {
     `SELECT wishlist_items.menu_item_id AS id
      FROM wishlist_items JOIN menu_items ON menu_items.id = wishlist_items.menu_item_id
      WHERE wishlist_items.user_id = $1 AND menu_items.is_active
-     ORDER BY wishlist_items.created_at`,
+     ORDER BY wishlist_items.created_at, wishlist_items.menu_item_id`,
     [userId]
   )
   return { cart: cartResult.rows, wishlist: wishlistResult.rows.map((row) => row.id) }

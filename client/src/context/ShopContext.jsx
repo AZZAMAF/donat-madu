@@ -302,7 +302,9 @@ export function ShopProvider({ children }) {
       return
     }
     // Daftar menu dibutuhkan untuk nama, harga, dan gambar donat di keranjang akun.
-    if (loading || syncedUserId.current === accountId) return
+    // Kalau menu gagal dimuat, penggabungan ditunda: tanpa menu semua donat dianggap tidak dijual,
+    // dan keranjang kosong akan tersimpan ke akun.
+    if (loading || error || products.length === 0 || syncedUserId.current === accountId) return
 
     // Isi browser saat penggabungan dimulai. Kalau isi browser hanya salinan isi akun (setelah refresh),
     // yang ditambahkan ke isi akun hanya perubahan sejak saat ini. Kalau isi browser milik pengunjung,
@@ -354,7 +356,7 @@ export function ShopProvider({ children }) {
     }
     // Hanya diulang saat akun berganti atau menu selesai dimuat. cart dan wishlist dibaca sekali saat penggabungan.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId, isSessionLoading, loading])
+  }, [accountId, isSessionLoading, loading, error])
 
   // Menyimpan keranjang ke akun setiap kali isinya berubah, setelah penggabungan selesai.
   // Ditunda 400 ms, supaya menekan + lima kali cepat hanya mengirim satu request.
