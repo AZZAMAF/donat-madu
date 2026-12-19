@@ -179,6 +179,64 @@ describe('status pesanan', () => {
   })
 })
 
+describe('refund', () => {
+  // Admin menandai uang pesanan yang batal sudah dikembalikan.
+  function markRefunded(orderCode, user = admin) {
+    return request('POST', `/api/admin/orders/${orderCode}/refund`, { user: user })
+  }
+
+  test('pesanan lunas yang dibatalkan admin tercatat perlu refund', async () => {
+    const orderCode = await placeOrder(buyer, 'qris')
+    await payOrder(buyer, orderCode)
+    const cancel = await setStatus(orderCode, 'dibatalkan')
+    assert.equal(cancel.status, 200)
+    assert.equal(cancel.body.order.status, 'paid')
+    assert.equal(cancel.body.order.refund_status, 'perlu')
+
+    // Muncul di filter "perlu-refund" dan dihitung di angka tombolnya.
+    const list = await request('GET', '/api/admin/orders?status=perlu-refund&q=' + orderCode, { user: admin })
+    assert.equal(list.status, 200)
+    assert.deepEqual(list.body.orders.map((order) => order.order_code), [orderCode])
+    assert.equal(list.body.counts['perlu-refund'], 1)
+  })
+
+  test('COD yang sudah selesai lalu dibatalkan juga perlu refund', async () => {
+    const orderCode = await placeOrder(buyer, 'cod')
+    await setStatus(orderCode, 'selesai')
+    const cancel = await setStatus(orderCode, 'dibatalkan')
+    assert.equal(cancel.body.order.refund_status, 'perlu')
+  })
+
+  test('pesanan yang belum dibayar tidak perlu refund', async () => {
+    for (const method of ['cod', 'transfer']) {
+      const orderCode = await placeOrder(buyer, method)
+      const cancel = await setStatus(orderCode, 'dibatalkan')
+      assert.equal(cancel.body.order.refund_status, null, method)
+      const refund = await markRefunded(orderCode)
+      assert.equal(refund.status, 400, method)
+    }
+  })
+
+  test('admin menandai refund selesai, dan hanya sekali', async () => {
+    const orderCode = await placeOrder(buyer, 'transfer')
+    await payOrder(buyer, orderCode)
+    await setStatus(orderCode, 'dibatalkan')
+
+    const buyerTry = await markRefunded(orderCode, buyer)
+    assert.equal(buyerTry.status, 403)
+
+    const refund = await markRefunded(orderCode)
+    assert.equal(refund.status, 200, JSON.stringify(refund.body))
+    assert.equal(refund.body.order.refund_status, 'selesai')
+    assert.ok(refund.body.order.refunded_at)
+
+    const again = await markRefunded(orderCode)
+    assert.equal(again.status, 400)
+    const missing = await markRefunded('MD-TIDAKADA')
+    assert.equal(missing.status, 404)
+  })
+})
+
 describe('riwayat pesanan', () => {
   test('hanya berisi pesanan milik akun itu sendiri', async () => {
     const orderCode = await placeOrder(otherBuyer, 'cod')

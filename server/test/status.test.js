@@ -36,6 +36,10 @@ test('tulisan status mengikuti status bayar dan status dari admin', () => {
     [{ status: 'cancelled', fulfillment_status: 'dibatalkan' }, 'Dibatalkan'],
     // Pesanan lunas yang dibatalkan admin: uangnya dikembalikan, jadi yang tampil "Dibatalkan".
     [{ status: 'paid', fulfillment_status: 'dibatalkan' }, 'Dibatalkan'],
+    // Pesanan batal yang uangnya sudah diterima menunjukkan kabar refund-nya.
+    [{ status: 'paid', fulfillment_status: 'dibatalkan', refund_status: 'perlu' }, 'Menunggu Refund'],
+    [{ status: 'paid', fulfillment_status: 'dibatalkan', refund_status: 'selesai' }, 'Dana Dikembalikan'],
+    [{ payment_method: 'cod', fulfillment_status: 'dibatalkan', refund_status: 'perlu' }, 'Menunggu Refund'],
     [{ payment_method: 'cod' }, 'Menunggu Konfirmasi'],
     [{ payment_method: 'cod', fulfillment_status: 'selesai' }, 'Selesai'],
   ]

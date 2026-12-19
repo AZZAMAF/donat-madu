@@ -39,6 +39,10 @@ async function migrate() {
   if (!tableResult.rows[0].name) {
     await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-addresses.sql'), 'utf8'))
   }
+  const refundResult = await pool.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'orders' AND column_name = 'refund_status'")
+  if (refundResult.rowCount === 0) {
+    await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-refund.sql'), 'utf8'))
+  }
   // add-indexes.sql aman dijalankan berkali-kali, jadi selalu dijalankan.
   await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-indexes.sql'), 'utf8'))
 }

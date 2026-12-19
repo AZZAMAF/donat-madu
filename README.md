@@ -81,6 +81,12 @@ psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-addresses.sql
 ```
 
+**Database lama yang dibuat sebelum ada catatan refund** cukup menjalankan `add-refund.sql` sekali. File ini menambah kolom `orders.refund_status` dan `orders.refunded_at`. Pesanan online lunas yang sudah dibatalkan ditandai "Menunggu Refund", supaya admin mengeceknya.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-refund.sql
+```
+
 **Semua database** sebaiknya menjalankan `add-indexes.sql`, supaya daftar pesanan tetap cepat saat pesanannya sudah banyak. File ini aman dijalankan berkali-kali.
 
 ```bash

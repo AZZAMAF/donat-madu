@@ -973,6 +973,10 @@ const NEEDS_ACTION_SQL = `orders.fulfillment_status = 'menunggu' AND (
 // Filter tambahan di tab Pesanan selain kode status: pesanan yang bisa langsung diproses admin.
 const NEEDS_ACTION_FILTER = 'perlu-diproses'
 
+// Filter tambahan kedua: pesanan batal yang uangnya belum dikembalikan ke pembeli.
+const NEEDS_REFUND_FILTER = 'perlu-refund'
+const NEEDS_REFUND_SQL = "orders.refund_status = 'perlu'"
+
 // Mengubah teks pencarian menjadi pola ILIKE. \, % dan _ diberi garis miring terbalik di depannya,
 // supaya dicari sebagai huruf biasa, bukan sebagai wildcard.
 function toSearchPattern(text) {
@@ -997,7 +1001,7 @@ function normalizePhone(text) {
 // Jawabannya juga berisi jumlah pesanan per status untuk tombol filter, sesuai pencarian q.
 app.get('/api/admin/orders', async (req, res) => {
   const status = typeof req.query.status === 'string' ? req.query.status : ''
-  if (status !== '' && status !== NEEDS_ACTION_FILTER && !FULFILLMENT_STATUSES.includes(status)) {
+  if (status !== '' && status !== NEEDS_ACTION_FILTER && status !== NEEDS_REFUND_FILTER && !FULFILLMENT_STATUSES.includes(status)) {
     return res.status(400).json({ message: 'Status tidak valid.' })
   }
   const search = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : ''
@@ -1023,6 +1027,8 @@ app.get('/api/admin/orders', async (req, res) => {
   const listParams = [...searchParams]
   if (status === NEEDS_ACTION_FILTER) {
     statusSql = NEEDS_ACTION_SQL
+  } else if (status === NEEDS_REFUND_FILTER) {
+    statusSql = NEEDS_REFUND_SQL
   } else if (status !== '') {
     listParams.push(status)
     statusSql = `orders.fulfillment_status = $${listParams.length}`
@@ -1049,7 +1055,8 @@ app.get('/api/admin/orders', async (req, res) => {
     // Jumlah per status, untuk angka di tombol filter dan untuk menghitung jumlah halaman.
     const countResult = await client.query(
       `SELECT orders.fulfillment_status, count(*)::int AS total,
-              (count(*) FILTER (WHERE ${NEEDS_ACTION_SQL}))::int AS needs_action
+              (count(*) FILTER (WHERE ${NEEDS_ACTION_SQL}))::int AS needs_action,
+              (count(*) FILTER (WHERE ${NEEDS_REFUND_SQL}))::int AS needs_refund
        FROM orders LEFT JOIN "user" ON "user".id = orders.user_id
        WHERE ${searchSql}
        GROUP BY orders.fulfillment_status`,
@@ -1057,7 +1064,7 @@ app.get('/api/admin/orders', async (req, res) => {
     )
     await client.query('COMMIT')
 
-    const counts = { semua: 0, [NEEDS_ACTION_FILTER]: 0 }
+    const counts = { semua: 0, [NEEDS_ACTION_FILTER]: 0, [NEEDS_REFUND_FILTER]: 0 }
     for (const code of FULFILLMENT_STATUSES) {
       counts[code] = 0
     }
@@ -1065,6 +1072,7 @@ app.get('/api/admin/orders', async (req, res) => {
       counts[row.fulfillment_status] = row.total
       counts.semua = counts.semua + row.total
       counts[NEEDS_ACTION_FILTER] = counts[NEEDS_ACTION_FILTER] + row.needs_action
+      counts[NEEDS_REFUND_FILTER] = counts[NEEDS_REFUND_FILTER] + row.needs_refund
     }
 
     const total = status === '' ? counts.semua : counts[status]
@@ -1186,10 +1194,16 @@ app.patch('/api/admin/orders/:orderCode/status', async (req, res) => {
       }
       // Status pembayaran ikut menjadi 'cancelled' hanya kalau belum dibayar.
       // Pesanan yang sudah lunas tetap 'paid', dan uangnya dikembalikan toko secara manual.
+      // Supaya tidak terlupa, pesanan yang uangnya sudah diterima dicatat 'perlu' refund:
+      // online yang lunas, atau COD yang sudah selesai (uang tunai sudah dibayar ke kurir atau toko).
+      // Di sebelah kanan SET, kolom masih berisi nilai lama, jadi fulfillment_status di sini status sebelum batal.
       await pool.query(
         `UPDATE orders
          SET fulfillment_status = 'dibatalkan',
-             status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END
+             status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END,
+             refund_status = CASE
+               WHEN status = 'paid' OR (payment_method = 'cod' AND fulfillment_status = 'selesai') THEN 'perlu'
+             END
          WHERE id = $1 AND fulfillment_status <> 'dibatalkan'`,
         [order.id]
       )
@@ -1216,6 +1230,32 @@ app.patch('/api/admin/orders/:orderCode/status', async (req, res) => {
   } catch (error) {
     console.error('Gagal mengubah status pesanan:', error)
     res.status(500).json({ message: 'Status gagal diubah. Coba lagi.' })
+  }
+})
+
+// POST /api/admin/orders/:orderCode/refund: admin menandai uang pesanan batal sudah dikembalikan.
+// Hanya untuk pesanan yang tercatat 'perlu' refund. Uangnya sendiri dikembalikan toko di luar website.
+app.post('/api/admin/orders/:orderCode/refund', async (req, res) => {
+  try {
+    // Syarat refund_status = 'perlu' ada di UPDATE, jadi dua klik bersamaan hanya berhasil sekali.
+    const updated = await pool.query(
+      `UPDATE orders SET refund_status = 'selesai', refunded_at = now()
+       WHERE order_code = $1 AND refund_status = 'perlu'
+       RETURNING id`,
+      [req.params.orderCode]
+    )
+    if (updated.rowCount === 0) {
+      const found = await pool.query('SELECT 1 FROM orders WHERE order_code = $1', [req.params.orderCode])
+      if (found.rowCount === 0) {
+        return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
+      }
+      return res.status(400).json({ message: 'Pesanan ini tidak sedang menunggu refund.' })
+    }
+    const orders = await loadOrders('WHERE orders.id = $1', [updated.rows[0].id])
+    res.json({ order: orders[0] })
+  } catch (error) {
+    console.error('Gagal mencatat refund:', error)
+    res.status(500).json({ message: 'Refund gagal dicatat. Coba lagi.' })
   }
 })
 

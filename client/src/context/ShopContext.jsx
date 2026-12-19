@@ -544,6 +544,13 @@ export function ShopProvider({ children }) {
     if (!result.ok) return result
     return { ok: true, order: toClientOrder(result.data.order) }
   }
+  // Admin menandai uang pesanan batal sudah dikembalikan ke pembeli. Uangnya sendiri dikirim di luar website.
+  // Hasilnya { ok: true, order } dengan pesanan versi database, atau { ok: false, message } kalau gagal.
+  const markRefunded = async (id) => {
+    const result = await adminRequest(`/orders/${id}/refund`, 'POST')
+    if (!result.ok) return result
+    return { ok: true, order: toClientOrder(result.data.order) }
+  }
   // Meminta alamat halaman pembayaran ke server.
   // Hasilnya { ok: true, paymentUrl } kalau berhasil, atau { ok: false, message } kalau gagal.
   const getPaymentUrl = async (id) => {
@@ -607,7 +614,7 @@ export function ShopProvider({ children }) {
     wishlist, isWishlisted, toggleWishlist,
     user, isSessionLoading, isAddressesLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
     orders, isOrdersLoading, placeOrder, checkPayment, getPaymentUrl, payOrder, cancelOrder, getOrder,
-    loadAdminOrders, loadAdminSummary, updateOrderStatus,
+    loadAdminOrders, loadAdminSummary, updateOrderStatus, markRefunded,
     toast, showToast,
   }
 

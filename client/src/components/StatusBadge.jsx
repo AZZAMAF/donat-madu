@@ -9,6 +9,9 @@ const COLORS = {
   Lunas: 'bg-[#4E7A3A]/15 text-[#3D6230]',
   Kedaluwarsa: 'bg-accent-red/10 text-accent-red',
   Gagal: 'bg-accent-red/10 text-accent-red',
+  // Catatan refund pesanan batal yang uangnya sudah diterima.
+  'Menunggu Refund': 'bg-primary/20 text-accent-dark',
+  'Dana Dikembalikan': 'bg-[#4E7A3A]/15 text-[#3D6230]',
   // Dipakai di daftar pesanan admin untuk pesanan bayar di tempat.
   COD: 'bg-neutral-dark/10 text-neutral-dark',
 }

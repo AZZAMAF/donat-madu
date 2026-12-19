@@ -7,7 +7,7 @@ import Toast from '../components/Toast'
 import { useShop } from '../context/ShopContext'
 import { BRAND } from '../data/content'
 import { categoryLabel, formatRupiah, formatTanggal } from '../utils/format'
-import { getFulfillmentCode, ORDER_STATUSES, PAYMENT_STATUS_TEXT } from '../utils/order'
+import { getFulfillmentCode, ORDER_STATUSES, PAYMENT_STATUS_TEXT, REFUND_TEXT } from '../utils/order'
 
 const inputClass =
   'w-full rounded-[10px] border border-neutral-dark/20 bg-white px-3 py-2.5 text-sm text-neutral-dark outline-none transition focus:border-secondary'
@@ -376,12 +376,14 @@ function FilterButton({ active, onClick, children }) {
 const ORDER_FILTERS = [
   { code: '', label: 'Semua' },
   { code: 'perlu-diproses', label: 'Perlu diproses' },
+  // Pesanan batal yang uangnya belum dikembalikan ke pembeli.
+  { code: 'perlu-refund', label: 'Perlu refund' },
   ...ORDER_STATUSES.map((text) => ({ code: getFulfillmentCode(text), label: text })),
 ]
 
 // Tab Pesanan. Pesanan diambil per halaman (20 pesanan), lalu disaring dan dicari di server.
 function OrderManager({ initialFilter, reloadKey }) {
-  const { loadAdminOrders, updateOrderStatus, showToast } = useShop()
+  const { loadAdminOrders, updateOrderStatus, markRefunded, showToast } = useShop()
   // Filter yang sedang dipilih, berupa code dari ORDER_FILTERS. Awalnya dari AdminPage
   // (tab ini dibuat ulang setiap kali dibuka, jadi initialFilter selalu terbaca).
   const [filter, setFilter] = useState(initialFilter)
@@ -455,6 +457,16 @@ function OrderManager({ initialFilter, reloadKey }) {
   }
 
   // Kotak pencarian selalu tampil, juga saat memuat atau error, supaya teks yang sedang diketik tidak hilang.
+  // Dipanggil setelah admin mengembalikan uang pembeli, misalnya lewat transfer.
+  const confirmRefund = async (order) => {
+    if (!window.confirm(`Uang ${formatRupiah(order.total)} untuk ${order.id} sudah dikembalikan ke pembeli?`)) return
+    setSavingId(order.id)
+    const response = await markRefunded(order.id)
+    setSavingId(null)
+    showToast(response.ok ? `${order.id}: refund dicatat` : response.message)
+    if (response.ok) setRefreshKey((key) => key + 1)
+  }
+
   const searchBox = (
     <input
       type="search"
@@ -498,6 +510,12 @@ function OrderManager({ initialFilter, reloadKey }) {
                 </button>
                 {/* Status bayar ditampilkan di luar detail, karena pesanan online yang belum lunas tidak bisa diproses. */}
                 <StatusBadge status={o.payment === 'cod' ? 'COD' : PAYMENT_STATUS_TEXT[o.paymentStatus]} />
+                {o.refundStatus && <StatusBadge status={REFUND_TEXT[o.refundStatus]} />}
+                {o.refundStatus === 'perlu' && (
+                  <button type="button" disabled={savingId === o.id} onClick={() => confirmRefund(o)} className="rounded-full border border-neutral-dark/25 bg-white px-3 py-2 text-xs font-semibold text-neutral-dark hover:bg-white/70 disabled:opacity-60">
+                    Tandai sudah refund
+                  </button>
+                )}
                 <strong className="text-accent-dark">{formatRupiah(o.total)}</strong>
                 <label className="sr-only" htmlFor={`status-${o.id}`}>Status {o.id}</label>
                 {/* Pesanan batal dikunci, karena server menolak menghidupkannya lagi. */}
@@ -516,6 +534,7 @@ function OrderManager({ initialFilter, reloadKey }) {
                     {o.delivery === 'antar' && <div><dt className="inline font-semibold text-neutral-dark">Alamat: </dt><dd className="inline">{o.customer.address}</dd></div>}
                     <div><dt className="inline font-semibold text-neutral-dark">Bayar: </dt><dd className="inline"><span className="uppercase">{o.payment}</span>{o.payment !== 'cod' && ` · ${PAYMENT_STATUS_TEXT[o.paymentStatus] ?? o.paymentStatus}`}</dd></div>
                     {o.customer.note && <div><dt className="inline font-semibold text-neutral-dark">Catatan: </dt><dd className="inline">{o.customer.note}</dd></div>}
+                    {o.refundedAt && <div><dt className="inline font-semibold text-neutral-dark">Refund: </dt><dd className="inline">{formatTanggal(o.refundedAt)}</dd></div>}
                     <div><dt className="inline font-semibold text-neutral-dark">Akun: </dt><dd className="inline">{o.userEmail ?? 'Tanpa akun (pesanan lama)'}</dd></div>
                   </dl>
                 </div>

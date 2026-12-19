@@ -66,7 +66,12 @@ CREATE TABLE orders (
   -- Cara bayar yang akhirnya dipakai, contoh: transfer atau qris.
   payment_type     TEXT,
   -- Waktu pembayaran berhasil.
-  paid_at          TIMESTAMPTZ
+  paid_at          TIMESTAMPTZ,
+  -- Pengembalian uang untuk pesanan yang dibatalkan admin setelah uangnya diterima.
+  -- NULL: tidak perlu refund. 'perlu': uang belum dikembalikan. 'selesai': admin sudah mengembalikannya.
+  refund_status    TEXT CHECK (refund_status IN ('perlu', 'selesai')),
+  -- Waktu admin menandai refund selesai.
+  refunded_at      TIMESTAMPTZ
 );
 
 -- Isi pesanan: satu baris = satu jenis donat di dalam satu pesanan.
