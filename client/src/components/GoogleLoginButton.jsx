@@ -1,5 +1,4 @@
-// Tombol "Lanjutkan dengan Google". Login Google belum diaktifkan,
-// jadi LoginPage hanya menampilkan pesan saat tombol ini diklik.
+// Tombol "Lanjutkan dengan Google". LoginPage hanya menampilkannya kalau login Google aktif di server.
 export default function GoogleLoginButton({ onClick }) {
   return (
     <button

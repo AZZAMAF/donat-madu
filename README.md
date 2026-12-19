@@ -203,6 +203,16 @@ Semua email dikirim lewat `server/mailer.js`. Isinya teks biasa, tanpa gambar.
 
 Kalau `SMTP_HOST` di `.env` kosong, email **tidak dikirim**. Isinya dicetak di terminal server dalam baris yang diawali `[EMAIL]`, jadi link reset dan verifikasi bisa disalin dari situ saat mencoba di laptop. Untuk mengirim sungguhan, isi `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, dan `MAIL_FROM` (contoh untuk Gmail ada di `.env.example`).
 
+## Login Google
+
+Tombol "Lanjutkan dengan Google" di halaman masuk hanya tampil kalau `GOOGLE_CLIENT_ID` dan `GOOGLE_CLIENT_SECRET` diisi di `server/.env`.
+
+1. Buka [Google Cloud Console](https://console.cloud.google.com) > APIs & Services > Credentials, lalu buat **OAuth client ID** jenis "Web application".
+2. Di "Authorized redirect URIs", isi `http://localhost:3001/api/auth/callback/google` (ganti dengan alamat server kalau sudah online).
+3. Salin Client ID dan Client Secret ke `server/.env`, lalu restart server.
+
+Akun baru dibuat otomatis saat pertama kali masuk dengan Google, dan emailnya langsung terverifikasi. Kalau emailnya sama dengan akun email yang sudah ada, keduanya menjadi satu akun.
+
 ## Alur checkout
 
 ```
@@ -354,9 +364,8 @@ Alamat `/api/auth/...` disediakan Better Auth. Library ini juga punya alamat baw
 
 Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersimpan di database. Yang masih di `localStorage` hanya keranjang, wishlist, dan voucher yang dipilih.
 
-- Belum ada login Google. Tombol Google hanya menampilkan pesan.
-- Pembayaran hanya simulasi.
-- Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya harus dikembalikan toko secara manual.
+- Login Google dan Midtrans baru aktif kalau kuncinya diisi di `.env`. Tanpa itu, tombol Google tidak tampil dan pembayaran memakai simulasi.
+- Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya dikembalikan toko di luar website, lalu admin menekan "Tandai sudah refund".
 - Pesanan yang sudah dibatalkan tidak bisa diubah ke status lain lagi.
 - Pesanan yang dibuat sebelum ada login tidak punya pemilik di database, jadi tidak bisa dibatalkan atau dibayar.
 - Aturan voucher dan ongkir ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya. `npm test` gagal kalau keduanya berbeda.

@@ -31,6 +31,9 @@ function checkProfileFields(data) {
   return checked
 }
 
+// Login Google aktif kalau GOOGLE_CLIENT_ID dan GOOGLE_CLIENT_SECRET diisi di .env (lihat README).
+export const GOOGLE_LOGIN_ENABLED = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET)
+
 export const auth = betterAuth({
   // Memakai koneksi database yang sama dengan menu dan pesanan, supaya tidak ada dua pool.
   database: pool,
@@ -46,7 +49,7 @@ export const auth = betterAuth({
   trustedOrigins: [CLIENT_URL],
 
   emailAndPassword: {
-    // Login memakai email dan password. Cara lain (Google dan lainnya) tidak diaktifkan.
+    // Login memakai email dan password. Login Google diatur di socialProviders di bawah.
     enabled: true,
     // Password pendek mudah ditebak. Angka ini harus sama dengan pengecekan di LoginPage.jsx.
     minPasswordLength: 8,
@@ -79,6 +82,14 @@ export const auth = betterAuth({
       })
     },
   },
+
+  // Login Google. Alamat kembalinya https://ALAMAT_SERVER/api/auth/callback/google,
+  // dan harus didaftarkan di Google Cloud Console. Email dari Google sudah terverifikasi.
+  // Kalau email Google sama dengan akun email yang sudah ada, keduanya digabung menjadi satu akun
+  // (aturan bawaan Better Auth, karena Google menjamin email itu milik pemiliknya).
+  socialProviders: GOOGLE_LOGIN_ENABLED
+    ? { google: { clientId: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET } }
+    : {},
 
   // Pembatas percobaan login dan daftar. Bawaan Better Auth hanya aktif saat NODE_ENV=production,
   // jadi dinyalakan selalu, supaya password tidak bisa ditebak berkali-kali dengan cepat.

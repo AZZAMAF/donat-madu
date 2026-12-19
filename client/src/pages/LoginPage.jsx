@@ -11,7 +11,7 @@ export default function LoginPage() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const redirect = params.get('redirect') || '/profil'
-  const { user, lastEmail, login, register, logout, showToast } = useShop()
+  const { user, lastEmail, login, loginWithGoogle, isGoogleLoginEnabled, register, logout } = useShop()
   // Tab yang aktif: 'masuk' atau 'daftar'. Nilai awalnya dibaca dari alamat halaman.
   const [mode, setMode] = useState(params.get('mode') === 'daftar' ? 'daftar' : 'masuk')
   // Isi semua kolom form.
@@ -19,7 +19,8 @@ export default function LoginPage() {
   // Pilihan "Ingat saya".
   const [remember, setRemember] = useState(true)
   // Pesan error login atau daftar. '' artinya tidak ada.
-  const [error, setError] = useState('')
+  // Login Google yang gagal atau dibatalkan kembali ke halaman ini dengan ?error=google.
+  const [error, setError] = useState(params.get('error') === 'google' ? 'Login Google gagal atau dibatalkan. Coba lagi.' : '')
   // true selama menunggu jawaban server, supaya klik dua kali tidak mendaftar dua kali.
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -91,10 +92,19 @@ export default function LoginPage() {
           <h1 className="mb-2 font-headline text-4xl text-neutral-dark">{mode === 'masuk' ? 'Selamat datang kembali' : 'Buat akun baru'}</h1>
           <p className="mb-6 text-neutral-dark/65">{mode === 'masuk' ? 'Masuk untuk melihat profil dan riwayat pesanan.' : 'Daftar gratis, cuma butuh semenit.'}</p>
 
-          <GoogleLoginButton onClick={() => showToast('Login Google belum tersedia')} />
-          <div className="my-6 flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-neutral-dark/40">
-            <span className="h-px flex-1 bg-neutral-dark/15" /> atau dengan email <span className="h-px flex-1 bg-neutral-dark/15" />
-          </div>
+          {/* Tombol Google hanya tampil kalau server mengaktifkannya (GOOGLE_CLIENT_ID di .env). */}
+          {isGoogleLoginEnabled && (
+            <>
+              <GoogleLoginButton onClick={async () => {
+                setError('')
+                const result = await loginWithGoogle(redirect)
+                if (!result.ok) setError(result.message)
+              }} />
+              <div className="my-6 flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-neutral-dark/40">
+                <span className="h-px flex-1 bg-neutral-dark/15" /> atau dengan email <span className="h-px flex-1 bg-neutral-dark/15" />
+              </div>
+            </>
+          )}
 
           <form onSubmit={submit} noValidate className="flex flex-col gap-4">
             {mode === 'daftar' && (
