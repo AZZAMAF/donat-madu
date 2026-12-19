@@ -54,8 +54,10 @@ export const auth = betterAuth({
   // Pembatas percobaan login dan daftar. Bawaan Better Auth hanya aktif saat NODE_ENV=production,
   // jadi dinyalakan selalu, supaya password tidak bisa ditebak berkali-kali dengan cepat.
   // Aturan bawaannya: masuk dan daftar paling banyak 3 kali per 10 detik per IP.
+  // Hitungannya disimpan di tabel "rateLimit" (lihat add-rate-limit.sql), jadi tidak hilang saat server di-restart.
   rateLimit: {
     enabled: true,
+    storage: 'database',
   },
 
   session: {

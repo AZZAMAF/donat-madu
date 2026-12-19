@@ -4,6 +4,7 @@ import { rateLimit } from 'express-rate-limit'
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
 import { auth } from './auth.js'
 import { CLIENT_URL, ORDER_RATE_LIMIT, PAYMENT_DEADLINE_HOURS, WRITE_RATE_LIMIT } from './config.js'
+import { deleteOldRateLimits, PostgresStore } from './rate-limit-store.js'
 import pool from './db.js'
 import { SHIPPING_FEE, VOUCHERS, calculateDiscount, isVoucherActive } from './vouchers.js'
 import { cancelPayment, createPayment, getPaymentStatus, simulatePayment, verifyCallback } from './payment-gateway.js'
@@ -23,11 +24,16 @@ app.all('/api/auth/*splat', toNodeHandler(auth))
 app.use(express.json())
 
 // Pembatas jumlah request per alamat IP, supaya satu orang tidak bisa membanjiri toko
-// dengan pesanan atau alamat palsu. Hitungannya disimpan di memori server, jadi hilang saat server di-restart.
+// dengan pesanan atau alamat palsu. Hitungannya disimpan di tabel rate_limits (lihat rate-limit-store.js),
+// jadi tidak hilang saat server di-restart.
 // Kalau nanti server dipasang di belakang proxy (misalnya Nginx atau hosting), tambahkan
 // app.set('trust proxy', 1), supaya yang dihitung IP pengunjung, bukan IP proxy.
-function createLimiter(maxRequests, message) {
+// prefix: nama pembatas di tabel rate_limits, supaya tiap pembatas punya hitungan sendiri.
+function createLimiter(prefix, maxRequests, message) {
   return rateLimit({
+    store: new PostgresStore(pool, prefix),
+    // Kalau database sedang bermasalah, request tetap dilayani daripada seluruh toko ikut mati.
+    passOnStoreError: true,
     windowMs: 15 * 60 * 1000, // 15 menit
     limit: maxRequests,
     standardHeaders: 'draft-8',
@@ -37,9 +43,9 @@ function createLimiter(maxRequests, message) {
 }
 
 // Membuat pesanan: bawaannya 20 kali per 15 menit, sudah jauh di atas kebutuhan pembeli biasa.
-const orderLimiter = createLimiter(ORDER_RATE_LIMIT, 'Terlalu banyak pesanan dalam waktu singkat. Coba lagi beberapa menit lagi.')
+const orderLimiter = createLimiter('pesanan', ORDER_RATE_LIMIT, 'Terlalu banyak pesanan dalam waktu singkat. Coba lagi beberapa menit lagi.')
 // Semua perubahan lain (alamat, bayar, batal, admin): bawaannya 200 kali per 15 menit.
-const writeLimiter = createLimiter(WRITE_RATE_LIMIT, 'Terlalu banyak permintaan. Coba lagi beberapa menit lagi.')
+const writeLimiter = createLimiter('tulis', WRITE_RATE_LIMIT, 'Terlalu banyak permintaan. Coba lagi beberapa menit lagi.')
 
 app.post('/api/orders', orderLimiter)
 // GET tidak dibatasi di sini, karena hanya membaca dan tidak mengubah database.
@@ -1373,6 +1379,11 @@ app.post('/api/admin/menu/:id/restore', async (req, res) => {
 // Pembersihan pertama saat server menyala, lalu setiap 10 menit.
 tryExpireOldOrders()
 setInterval(tryExpireOldOrders, 10 * 60 * 1000)
+
+// Hitungan batas request yang sudah habis waktunya dihapus setiap jam.
+setInterval(() => {
+  deleteOldRateLimits(pool).catch((error) => console.error('Gagal menghapus hitungan batas request lama:', error))
+}, 60 * 60 * 1000)
 
 app.listen(PORT, () => {
   console.log('Server jalan di http://localhost:' + PORT)

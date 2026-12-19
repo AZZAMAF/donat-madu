@@ -87,6 +87,12 @@ psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-refund.sql
 ```
 
+**Database lama yang dibuat sebelum hitungan batas request disimpan di database** perlu menjalankan `add-rate-limit.sql` sekali. Tanpa tabel ini, batas percobaan masuk dan daftar tidak bisa dihitung. File ini aman dijalankan berkali-kali.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-rate-limit.sql
+```
+
 **Semua database** sebaiknya menjalankan `add-indexes.sql`, supaya daftar pesanan tetap cepat saat pesanannya sudah banyak. File ini aman dijalankan berkali-kali.
 
 ```bash
@@ -331,7 +337,7 @@ Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersim
 - Pesanan online yang tidak dibayar dalam 24 jam sejak dibuat, atau yang pembayarannya gagal, otomatis dibatalkan. Batasnya diatur di `PAYMENT_DEADLINE_HOURS` (`server/config.js`). Pengecekannya berjalan saat server menyala, setiap 10 menit, dan saat daftar pesanan atau halaman bayar dibuka. Pesanan COD tidak ikut dibatalkan.
 - Pesanan online baru bisa diubah ke Diproses, Dikirim, atau Selesai setelah lunas. COD bisa langsung diproses.
 - "Pendapatan" di dashboard hanya menghitung pesanan online yang lunas dan COD yang sudah Selesai.
-- Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Dua angka terakhir bisa diubah lewat `ORDER_RATE_LIMIT` dan `WRITE_RATE_LIMIT` di `.env` (tes otomatis menaikkannya). Hitungannya disimpan di memori server, jadi ulang dari nol saat server di-restart.
+- Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Dua angka terakhir bisa diubah lewat `ORDER_RATE_LIMIT` dan `WRITE_RATE_LIMIT` di `.env` (tes otomatis menaikkannya). Hitungannya disimpan di database (tabel `rate_limits` dan `"rateLimit"`), jadi tidak ulang dari nol saat server di-restart.
 
 ## Halaman
 

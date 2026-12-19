@@ -43,6 +43,10 @@ async function migrate() {
   if (refundResult.rowCount === 0) {
     await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-refund.sql'), 'utf8'))
   }
+  // add-rate-limit.sql aman dijalankan berkali-kali. Hitungan lama dihapus, supaya tes sebelumnya tidak ikut terhitung.
+  await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-rate-limit.sql'), 'utf8'))
+  await pool.query('DELETE FROM rate_limits')
+  await pool.query('DELETE FROM "rateLimit"')
   // add-indexes.sql aman dijalankan berkali-kali, jadi selalu dijalankan.
   await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-indexes.sql'), 'utf8'))
 }
