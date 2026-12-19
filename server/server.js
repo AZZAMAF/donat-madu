@@ -862,6 +862,125 @@ async function changeAddresses(userId, work) {
 
 app.use('/api/addresses', requireLogin)
 
+// ---- KERANJANG DAN WISHLIST DI AKUN ----
+// Pengunjung yang belum masuk memakai localStorage. Setelah masuk, website menggabungkan isi browser
+// dengan isi akun, lalu menyimpan setiap perubahan ke sini (lihat ShopContext.jsx).
+app.use(['/api/saved-items', '/api/cart', '/api/wishlist'], requireLogin)
+
+// Isi keranjang dan wishlist satu akun. Donat yang sudah dihapus admin tidak ikut.
+async function loadSavedItems(userId) {
+  const cartResult = await pool.query(
+    `SELECT cart_items.menu_item_id AS id, cart_items.quantity AS qty
+     FROM cart_items JOIN menu_items ON menu_items.id = cart_items.menu_item_id
+     WHERE cart_items.user_id = $1 AND menu_items.is_active
+     ORDER BY menu_items.sort_order`,
+    [userId]
+  )
+  const wishlistResult = await pool.query(
+    `SELECT wishlist_items.menu_item_id AS id
+     FROM wishlist_items JOIN menu_items ON menu_items.id = wishlist_items.menu_item_id
+     WHERE wishlist_items.user_id = $1 AND menu_items.is_active
+     ORDER BY wishlist_items.created_at, wishlist_items.menu_item_id`,
+    [userId]
+  )
+  return { cart: cartResult.rows, wishlist: wishlistResult.rows.map((row) => row.id) }
+}
+
+// true kalau semua id ada di menu_items. Donat yang dihapus admin tetap boleh disimpan,
+// karena saat dibaca lagi donat itu disaring (lihat loadSavedItems).
+async function menuItemsExist(ids) {
+  if (ids.length === 0) return true
+  const result = await pool.query('SELECT COUNT(*)::int AS total FROM menu_items WHERE id = ANY($1)', [ids])
+  return result.rows[0].total === ids.length
+}
+
+// GET /api/saved-items: keranjang ({ id, qty }) dan wishlist (daftar id) milik akun yang sedang masuk.
+app.get('/api/saved-items', async (req, res) => {
+  try {
+    res.json(await loadSavedItems(req.user.id))
+  } catch (error) {
+    console.error('Gagal mengambil keranjang akun:', error)
+    res.status(500).json({ message: 'Gagal memuat keranjang.' })
+  }
+})
+
+// PUT /api/cart: mengganti seluruh isi keranjang akun dengan isi yang dikirim.
+app.put('/api/cart', async (req, res) => {
+  const items = (req.body || {}).items
+  if (!Array.isArray(items) || items.length > 100) {
+    return res.status(400).json({ message: 'Isi keranjang tidak valid.' })
+  }
+  const ids = []
+  for (const item of items) {
+    if (!item || !Number.isInteger(item.id) || !Number.isInteger(item.qty) || item.qty < 1 || item.qty > 99) {
+      return res.status(400).json({ message: 'Isi keranjang tidak valid.' })
+    }
+    ids.push(item.id)
+  }
+  // Satu jenis donat hanya boleh satu baris, karena jumlahnya ada di qty.
+  if (new Set(ids).size !== ids.length) {
+    return res.status(400).json({ message: 'Isi keranjang tidak valid.' })
+  }
+
+  let client
+  try {
+    if (!(await menuItemsExist(ids))) {
+      return res.status(400).json({ message: 'Ada donat yang tidak ada di menu.' })
+    }
+    // Hapus lalu isi lagi di satu transaksi, supaya keranjang tidak pernah terlihat kosong di tengah jalan.
+    client = await pool.connect()
+    await client.query('BEGIN')
+    await client.query('DELETE FROM cart_items WHERE user_id = $1', [req.user.id])
+    for (const item of items) {
+      await client.query(
+        'INSERT INTO cart_items (user_id, menu_item_id, quantity) VALUES ($1, $2, $3)',
+        [req.user.id, item.id, item.qty]
+      )
+    }
+    await client.query('COMMIT')
+    res.json({ message: 'Keranjang tersimpan.' })
+  } catch (error) {
+    if (client) await client.query('ROLLBACK').catch((rollbackError) => console.error('Gagal ROLLBACK:', rollbackError))
+    console.error('Gagal menyimpan keranjang akun:', error)
+    res.status(500).json({ message: 'Keranjang gagal disimpan.' })
+  } finally {
+    if (client) client.release()
+  }
+})
+
+// PUT /api/wishlist: mengganti seluruh isi wishlist akun dengan daftar id yang dikirim.
+app.put('/api/wishlist', async (req, res) => {
+  const ids = (req.body || {}).ids
+  if (!Array.isArray(ids) || ids.length > 200 || !ids.every(Number.isInteger) || new Set(ids).size !== ids.length) {
+    return res.status(400).json({ message: 'Isi wishlist tidak valid.' })
+  }
+
+  let client
+  try {
+    if (!(await menuItemsExist(ids))) {
+      return res.status(400).json({ message: 'Ada donat yang tidak ada di menu.' })
+    }
+    client = await pool.connect()
+    await client.query('BEGIN')
+    // Donat yang sudah ada di wishlist tetap memakai waktu lamanya, supaya urutannya tidak berubah.
+    await client.query('DELETE FROM wishlist_items WHERE user_id = $1 AND NOT (menu_item_id = ANY($2))', [req.user.id, ids])
+    for (const id of ids) {
+      await client.query(
+        'INSERT INTO wishlist_items (user_id, menu_item_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+        [req.user.id, id]
+      )
+    }
+    await client.query('COMMIT')
+    res.json({ message: 'Wishlist tersimpan.' })
+  } catch (error) {
+    if (client) await client.query('ROLLBACK').catch((rollbackError) => console.error('Gagal ROLLBACK:', rollbackError))
+    console.error('Gagal menyimpan wishlist akun:', error)
+    res.status(500).json({ message: 'Wishlist gagal disimpan.' })
+  } finally {
+    if (client) client.release()
+  }
+})
+
 // true kalau teks berupa id yang bisa ada di database: angka bulat 1 sampai batas kolom INTEGER (2147483647).
 // Angka yang lebih besar membuat PostgreSQL error "out of range", jadi dijawab 404 sebelum sampai ke query.
 function isDatabaseId(text) {

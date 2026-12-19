@@ -10,6 +10,11 @@ export const WHATSAPP_NUMBER = FOOTER.contact.phone.replace(/\D/g, '')
 export const STORAGE_KEYS = {
   cart: 'madu_donat_cart',
   wishlist: 'madu_donat_wishlist',
+  // Id akun pemilik keranjang dan wishlist di browser. null artinya milik pengunjung yang belum masuk.
+  savedItemsOwner: 'madu_donat_saved_owner',
+  // 'true' kalau ada perubahan keranjang atau wishlist yang belum sampai ke server (lihat ShopContext.jsx).
+  cartUnsaved: 'madu_donat_cart_unsaved',
+  wishlistUnsaved: 'madu_donat_wishlist_unsaved',
   notes: 'madu_donat_wishlist_notes',
   // Key lama: dulu pesanan dan produk editan admin disimpan di browser. Sekarang hanya dihapus saat halaman dibuka.
   oldOrders: 'madu_donat_orders',

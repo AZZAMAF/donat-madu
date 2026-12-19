@@ -47,6 +47,8 @@ async function migrate() {
   await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-rate-limit.sql'), 'utf8'))
   await pool.query('DELETE FROM rate_limits')
   await pool.query('DELETE FROM "rateLimit"')
+  // add-saved-items.sql aman dijalankan berkali-kali.
+  await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-saved-items.sql'), 'utf8'))
   // add-vouchers.sql aman dijalankan berkali-kali, dan mengisi voucher bawaan.
   await pool.query(fs.readFileSync(path.join(SERVER_DIR, 'add-vouchers.sql'), 'utf8'))
   // add-stock.sql aman dijalankan berkali-kali. Trigger pengembali stok juga dibuat di file ini.

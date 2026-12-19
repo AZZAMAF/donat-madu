@@ -176,6 +176,59 @@ test('lupa password: link dari email membuka halaman reset, lalu password baru b
   await context.close()
 })
 
+test('keranjang tamu digabung ke akun saat masuk, terbaca di browser lain, dan kosong setelah keluar', { skip }, async () => {
+  const shopper = await createUser('UI Keranjang Akun')
+  const second = browser ? await browser.newContext({ viewport: { width: 1280, height: 900 } }) : null
+  const guestContext = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  try {
+    // 1. Belum masuk: donat masuk keranjang browser.
+    const guest = await guestContext.newPage()
+    guest.on('pageerror', (error) => browserErrors.push(error.message))
+    await guest.goto(`${APP_URL}/menu/${product.id}`)
+    await guest.getByRole('button', { name: `Tambah ${product.name}` }).click()
+    await guest.getByRole('button', { name: `Tambah ${product.name}` }).click()
+    await guest.getByRole('button', { name: 'Tambah ke Keranjang' }).click()
+
+    // 2. Masuk lewat form: isi keranjang browser tersimpan ke akun.
+    await guest.goto(APP_URL + '/login')
+    await guest.getByLabel('Email').fill(shopper.email)
+    await guest.getByLabel('Password', { exact: true }).fill('rahasia-tes-123')
+    await guest.getByRole('button', { name: 'Masuk', exact: true }).click()
+    await guest.waitForURL(/\/profil/)
+    let saved = null
+    for (let i = 0; i < 30 && !saved; i++) {
+      const result = await pool.query('SELECT quantity FROM cart_items WHERE user_id = $1 AND menu_item_id = $2', [shopper.id, product.id])
+      saved = result.rows[0]
+      if (!saved) await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+    assert.equal(saved?.quantity, 3)
+
+    // 3. Browser lain dengan akun yang sama melihat keranjang yang sama.
+    await second.addCookies(shopper.cookie.split('; ').map((pair) => {
+      const index = pair.indexOf('=')
+      return { name: pair.slice(0, index), value: pair.slice(index + 1), domain: 'localhost', path: '/' }
+    }))
+    const otherPage = await second.newPage()
+    await otherPage.goto(APP_URL + '/keranjang')
+    await otherPage.getByText(product.name).first().waitFor()
+
+    // 4. Refresh tidak menggandakan jumlahnya.
+    await guest.reload()
+    await guest.waitForTimeout(1000)
+    const afterReload = await pool.query('SELECT quantity FROM cart_items WHERE user_id = $1 AND menu_item_id = $2', [shopper.id, product.id])
+    assert.equal(afterReload.rows[0].quantity, 3)
+
+    // 5. Keluar: keranjang di browser kosong, tapi keranjang akun tetap ada.
+    await guest.getByRole('button', { name: 'Keluar' }).first().click()
+    await guest.waitForFunction(() => localStorage.getItem('madu_donat_cart') === '[]')
+    const kept = await pool.query('SELECT quantity FROM cart_items WHERE user_id = $1', [shopper.id])
+    assert.equal(kept.rowCount, 1)
+  } finally {
+    await guestContext.close()
+    await second?.close()
+  }
+})
+
 test('tidak ada error di console browser', { skip }, () => {
   assert.deepEqual(browserErrors, [])
 })
