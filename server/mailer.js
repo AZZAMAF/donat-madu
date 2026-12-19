@@ -22,6 +22,12 @@ const transporter = process.env.SMTP_HOST
 // Mengirim satu email teks biasa. Error dilempar ke pemanggil.
 export async function sendEmail({ to, subject, text }) {
   if (!transporter) {
+    // Di production isi email tidak dicetak, karena berisi link reset password yang bisa dipakai siapa saja
+    // yang membaca log server. Yang dicetak hanya tujuan dan judulnya, supaya ketahuan SMTP belum diisi.
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('[EMAIL TIDAK TERKIRIM: SMTP_HOST belum diisi] ' + JSON.stringify({ to, subject }))
+      return
+    }
     console.log('[EMAIL] ' + JSON.stringify({ to, subject, text }))
     return
   }

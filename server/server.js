@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import express from 'express'
 import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
+import { APIError } from 'better-auth/api'
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
 import { auth, GOOGLE_LOGIN_ENABLED } from './auth.js'
 import { CLIENT_URL, ORDER_RATE_LIMIT, PAYMENT_DEADLINE_HOURS, TRUST_PROXY, WRITE_RATE_LIMIT } from './config.js'
@@ -39,6 +40,10 @@ app.set('trust proxy', TRUST_PROXY)
 // supaya batas percobaan masuk dihitung per pengunjung dan tidak bisa diakali dengan header palsu.
 app.use('/api/auth', (req, res, next) => {
   req.headers['x-forwarded-for'] = req.ip
+  // Hapus akun hanya lewat POST /api/account/delete, yang meminta password atau login ulang lebih dulu.
+  if (req.path === '/delete-user' || req.path.startsWith('/delete-user/')) {
+    return res.status(404).json({ message: 'Alamat API tidak ditemukan.' })
+  }
   next()
 })
 
@@ -242,6 +247,8 @@ async function requireAdmin(req, res, next) {
     if (session.user.role !== 'admin') {
       return res.status(403).json({ message: 'Halaman ini khusus admin.' })
     }
+    // Dipakai logAdmin untuk mencatat siapa yang melakukan perubahan.
+    req.user = session.user
     next()
   } catch (error) {
     console.error('Gagal membaca session admin:', error)
@@ -904,6 +911,51 @@ async function changeAddresses(userId, work) {
 
 app.use('/api/addresses', requireLogin)
 
+// ---- HAPUS AKUN ----
+// Akun dengan password: password harus diketik lagi. Akun Google (tanpa password): harus baru masuk,
+// paling lama ACCOUNT_DELETE_LOGIN_MINUTES menit yang lalu, supaya orang yang meminjam HP tidak bisa menghapus akun.
+// Aturan lain (admin, pesanan berjalan, pesanan lama dianonimkan) ada di prepareAccountDeletion (auth.js).
+const ACCOUNT_DELETE_LOGIN_MINUTES = 15
+app.post('/api/account/delete', requireLogin, async (req, res) => {
+  const password = typeof (req.body || {}).password === 'string' ? req.body.password : ''
+  try {
+    const credential = await pool.query(
+      "SELECT 1 FROM account WHERE \"userId\" = $1 AND \"providerId\" = 'credential' AND password IS NOT NULL",
+      [req.user.id]
+    )
+    const hasPassword = credential.rowCount > 0
+    if (hasPassword && !password) {
+      return res.status(400).json({ message: 'Ketik password kamu untuk menghapus akun.' })
+    }
+    if (!hasPassword) {
+      const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+      const minutes = (Date.now() - new Date(session.session.createdAt).getTime()) / 60000
+      if (minutes > ACCOUNT_DELETE_LOGIN_MINUTES) {
+        return res.status(403).json({
+          message: `Demi keamanan, keluar lalu masuk lagi dengan Google, kemudian hapus akun dalam ${ACCOUNT_DELETE_LOGIN_MINUTES} menit.`,
+        })
+      }
+    }
+    const { headers } = await auth.api.deleteUser({
+      body: hasPassword ? { password: password } : {},
+      headers: fromNodeHeaders(req.headers),
+      returnHeaders: true,
+    })
+    // Cookie login ikut dihapus dari browser.
+    const cookies = headers.getSetCookie()
+    if (cookies.length) res.setHeader('Set-Cookie', cookies)
+    res.json({ message: 'Akun dihapus.' })
+  } catch (error) {
+    // Error dari Better Auth: password salah, atau ditolak prepareAccountDeletion.
+    if (error instanceof APIError) {
+      const message = error.body?.code === 'INVALID_PASSWORD' ? 'Password salah.' : error.body?.message || 'Akun gagal dihapus.'
+      return res.status(400).json({ message: message })
+    }
+    console.error('Gagal menghapus akun:', error)
+    res.status(500).json({ message: 'Akun gagal dihapus. Coba lagi.' })
+  }
+})
+
 // ---- ULASAN DONAT ----
 // Siapa saja boleh membaca ulasan. Menulis ulasan hanya untuk pembeli yang pesanannya berisi donat itu
 // dan sudah ditandai "selesai" oleh admin, supaya ulasan berasal dari orang yang benar-benar membeli.
@@ -1309,6 +1361,19 @@ app.delete('/api/addresses/:id', async (req, res) => {
 })
 
 // ---- KHUSUS ADMIN ----
+// Mencatat satu perubahan oleh admin ke admin_logs (tab Aktivitas). Dipanggil setelah perubahannya tersimpan.
+// Kalau pencatatan gagal, perubahannya tetap berlaku dan error-nya dicetak di log server.
+async function logAdmin(req, action, target, detail = {}) {
+  try {
+    await pool.query(
+      'INSERT INTO admin_logs (admin_id, admin_email, action, target, detail) VALUES ($1, $2, $3, $4, $5)',
+      [req.user.id, req.user.email, action, String(target), JSON.stringify(detail)]
+    )
+  } catch (error) {
+    console.error('Gagal mencatat aktivitas admin:', action, target, error)
+  }
+}
+
 // Semua alamat di bawah melewati requireAdmin dulu, jadi pembeli biasa mendapat 403.
 app.use('/api/admin', requireAdmin)
 
@@ -1659,7 +1724,7 @@ app.get('/api/admin/summary', async (req, res) => {
     // Donat terlaris dari pesanan yang sama dengan pendapatan. Dikelompokkan per produk (menu_item_id),
     // jadi produk yang namanya diganti tetap satu baris, dengan nama terbarunya.
     const bestResult = await pool.query(
-      `SELECT menu_items.name AS name, sum(order_items.quantity)::int AS quantity
+      `SELECT menu_items.id AS id, menu_items.name AS name, sum(order_items.quantity)::int AS quantity
        FROM order_items
        JOIN orders ON orders.id = order_items.order_id
        JOIN menu_items ON menu_items.id = order_items.menu_item_id
@@ -1754,6 +1819,7 @@ app.patch('/api/admin/orders/:orderCode/status', async (req, res) => {
     // Pembeli dikabari hanya kalau statusnya benar-benar berganti dan tersimpan.
     if (newStatus !== order.fulfillment_status && changed.rowCount === 1) {
       notifyBuyer(pool, order.id, 'status')
+      await logAdmin(req, 'pesanan.status', order.order_code, { dari: order.fulfillment_status, ke: newStatus })
     }
 
     // Dikirim balik dari database, supaya layar admin memakai status yang benar-benar tersimpan.
@@ -1784,6 +1850,7 @@ app.post('/api/admin/orders/:orderCode/refund', async (req, res) => {
       return res.status(400).json({ message: 'Pesanan ini tidak sedang menunggu refund.' })
     }
     notifyBuyer(pool, updated.rows[0].id, 'refunded')
+    await logAdmin(req, 'pesanan.refund', req.params.orderCode)
     const orders = await loadOrders('WHERE orders.id = $1', [updated.rows[0].id])
     res.json({ order: orders[0] })
   } catch (error) {
@@ -1816,6 +1883,7 @@ app.post('/api/admin/menu', async (req, res) => {
        RETURNING id`,
       [product.name, product.description, product.price, product.categoryId, product.image, product.stock ?? null]
     )
+    await logAdmin(req, 'produk.tambah', result.rows[0].id, { nama: product.name, harga: product.price, stok: product.stock ?? null })
     res.status(201).json({ id: result.rows[0].id })
   } catch (error) {
     console.error('Gagal menambah produk:', error)
@@ -1833,6 +1901,8 @@ app.put('/api/admin/menu/:id', async (req, res) => {
     }
     const product = input.product
 
+    // Isi sebelum diubah, untuk catatan aktivitas.
+    const before = (await pool.query('SELECT name, price, stock FROM menu_items WHERE id = $1', [req.params.id])).rows[0]
     const result = await pool.query(
       `UPDATE menu_items SET name = $1, description = $2, price = $3, category_id = $4, image = $5,
          stock = CASE WHEN $7 THEN $8::integer ELSE stock END
@@ -1843,6 +1913,10 @@ app.put('/api/admin/menu/:id', async (req, res) => {
     if (result.rowCount === 0) {
       return res.status(404).json({ message: 'Produk tidak ditemukan.' })
     }
+    await logAdmin(req, 'produk.ubah', req.params.id, {
+      sebelum: { nama: before.name, harga: before.price, stok: before.stock },
+      sesudah: { nama: product.name, harga: product.price, stok: product.stock === undefined ? before.stock : product.stock },
+    })
     res.json({ message: 'Produk diperbarui.' })
   } catch (error) {
     console.error('Gagal mengubah produk:', error)
@@ -1855,12 +1929,13 @@ app.put('/api/admin/menu/:id', async (req, res) => {
 app.delete('/api/admin/menu/:id', async (req, res) => {
   try {
     const result = await pool.query(
-      'UPDATE menu_items SET is_active = false WHERE id = $1 AND is_active',
+      'UPDATE menu_items SET is_active = false WHERE id = $1 AND is_active RETURNING name',
       [req.params.id]
     )
     if (result.rowCount === 0) {
       return res.status(404).json({ message: 'Produk tidak ditemukan.' })
     }
+    await logAdmin(req, 'produk.hapus', req.params.id, { nama: result.rows[0].name })
     res.json({ message: 'Produk dihapus.' })
   } catch (error) {
     console.error('Gagal menghapus produk:', error)
@@ -1965,8 +2040,9 @@ for (const [action, isHidden] of [['hide', true], ['show', false]]) {
     const id = readMenuId(req.params.id)
     if (!id) return res.status(404).json({ message: 'Ulasan tidak ditemukan.' })
     try {
-      const result = await pool.query('UPDATE reviews SET is_hidden = $1 WHERE id = $2', [isHidden, id])
+      const result = await pool.query('UPDATE reviews SET is_hidden = $1 WHERE id = $2 RETURNING menu_item_id, rating', [isHidden, id])
       if (result.rowCount === 0) return res.status(404).json({ message: 'Ulasan tidak ditemukan.' })
+      await logAdmin(req, isHidden ? 'ulasan.sembunyikan' : 'ulasan.tampilkan', id, { produk: result.rows[0].menu_item_id, bintang: result.rows[0].rating })
       res.json({ message: isHidden ? 'Ulasan disembunyikan.' : 'Ulasan ditampilkan lagi.' })
     } catch (error) {
       console.error('Gagal mengubah ulasan:', error)
@@ -1974,6 +2050,54 @@ for (const [action, isHidden] of [['hide', true], ['show', false]]) {
     }
   })
 }
+
+// GET /api/admin/logs?action=pesanan&from=2026-12-01&to=2026-12-31&page=1: catatan aktivitas admin, terbaru dulu.
+// action: awalan jenis aktivitas ('pesanan', 'produk', 'voucher', 'ulasan'), boleh kosong. from dan to boleh kosong.
+const ADMIN_LOG_GROUPS = ['pesanan', 'produk', 'voucher', 'ulasan']
+const ADMIN_LOG_PAGE_SIZE = 50
+app.get('/api/admin/logs', async (req, res) => {
+  const group = String(req.query.action || '')
+  const from = String(req.query.from || '')
+  const to = String(req.query.to || '')
+  if (group && !ADMIN_LOG_GROUPS.includes(group)) return res.status(400).json({ message: 'Jenis aktivitas tidak valid.' })
+  if ((from && !isCalendarDate(from)) || (to && !isCalendarDate(to))) return res.status(400).json({ message: 'Tanggal tidak valid.' })
+  const page = /^[1-9]\d{0,5}$/.test(String(req.query.page || '')) ? Number(req.query.page) : 1
+
+  // Setiap syarat memakai parameter $n, jadi isi dari alamat tidak pernah ditempel ke SQL.
+  const conditions = []
+  const params = []
+  if (group) {
+    params.push(group + '.%')
+    conditions.push(`action LIKE $${params.length}`)
+  }
+  if (from) {
+    params.push(from)
+    conditions.push(`(created_at AT TIME ZONE 'Asia/Jakarta')::date >= $${params.length}::date`)
+  }
+  if (to) {
+    params.push(to)
+    conditions.push(`(created_at AT TIME ZONE 'Asia/Jakarta')::date <= $${params.length}::date`)
+  }
+  const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''
+  try {
+    const total = (await pool.query(`SELECT count(*)::int AS total FROM admin_logs ${where}`, params)).rows[0].total
+    const rows = await pool.query(
+      `SELECT id, admin_email, action, target, detail, created_at FROM admin_logs ${where}
+       ORDER BY created_at DESC, id DESC LIMIT ${ADMIN_LOG_PAGE_SIZE} OFFSET ${(page - 1) * ADMIN_LOG_PAGE_SIZE}`,
+      params
+    )
+    res.json({
+      logs: rows.rows.map((row) => ({
+        id: row.id, adminEmail: row.admin_email, action: row.action, target: row.target, detail: row.detail, createdAt: row.created_at,
+      })),
+      page: page,
+      totalPages: Math.max(1, Math.ceil(total / ADMIN_LOG_PAGE_SIZE)),
+    })
+  } catch (error) {
+    console.error('Gagal mengambil catatan aktivitas:', error)
+    res.status(500).json({ message: 'Gagal memuat catatan aktivitas.' })
+  }
+})
 
 app.get('/api/admin/vouchers', async (req, res) => {
   try {
@@ -2005,6 +2129,7 @@ app.post('/api/admin/vouchers', async (req, res) => {
     if (result.rowCount === 0) {
       return res.status(409).json({ message: 'Kode voucher sudah dipakai. Pilih kode lain.' })
     }
+    await logAdmin(req, 'voucher.tambah', v.code, { judul: v.title, jenis: v.type, nilai: v.value, berlakuSampai: v.validUntil })
     res.status(201).json({ voucher: toVoucher(result.rows[0]) })
   } catch (error) {
     console.error('Gagal menambah voucher:', error)
@@ -2021,6 +2146,7 @@ app.put('/api/admin/vouchers/:code', async (req, res) => {
   }
   const v = input.voucher
   try {
+    const beforeRow = (await pool.query('SELECT * FROM vouchers WHERE code = $1', [v.code])).rows[0]
     const result = await pool.query(
       `UPDATE vouchers
        SET title = $2, description = $3, type = $4, value = $5, max_discount = $6,
@@ -2032,6 +2158,8 @@ app.put('/api/admin/vouchers/:code', async (req, res) => {
     if (result.rowCount === 0) {
       return res.status(404).json({ message: 'Voucher tidak ditemukan.' })
     }
+    const summary = (row) => ({ judul: row.title, jenis: row.type, nilai: row.value, minimal: row.min_spend, berlakuSampai: row.valid_until })
+    await logAdmin(req, 'voucher.ubah', v.code, { sebelum: summary(beforeRow), sesudah: summary(result.rows[0]) })
     res.json({ voucher: toVoucher(result.rows[0]) })
   } catch (error) {
     console.error('Gagal mengubah voucher:', error)
@@ -2051,6 +2179,7 @@ for (const [method, path, isActive] of [['delete', '/api/admin/vouchers/:code', 
       if (result.rowCount === 0) {
         return res.status(404).json({ message: 'Voucher tidak ditemukan.' })
       }
+      await logAdmin(req, isActive ? 'voucher.kembalikan' : 'voucher.hapus', result.rows[0].code)
       res.json({ voucher: toVoucher(result.rows[0]) })
     } catch (error) {
       console.error('Gagal mengubah voucher:', error)
@@ -2081,12 +2210,13 @@ app.get('/api/admin/deleted-menu', async (req, res) => {
 app.post('/api/admin/menu/:id/restore', async (req, res) => {
   try {
     const result = await pool.query(
-      'UPDATE menu_items SET is_active = true WHERE id = $1 AND NOT is_active',
+      'UPDATE menu_items SET is_active = true WHERE id = $1 AND NOT is_active RETURNING name',
       [req.params.id]
     )
     if (result.rowCount === 0) {
       return res.status(404).json({ message: 'Produk yang dihapus tidak ditemukan.' })
     }
+    await logAdmin(req, 'produk.kembalikan', req.params.id, { nama: result.rows[0].name })
     res.json({ message: 'Produk dikembalikan.' })
   } catch (error) {
     console.error('Gagal mengembalikan produk:', error)
@@ -2121,6 +2251,24 @@ if (CLIENT_DIST) {
   // File di /assets namanya berisi hash, jadi aman disimpan browser selama setahun.
   app.use('/assets', express.static(path.join(CLIENT_DIST, 'assets'), { immutable: true, maxAge: '1y' }))
   app.use(express.static(CLIENT_DIST, { index: false }))
+  // Content-Security-Policy untuk website: script hanya dari alamat sendiri, jadi script sisipan orang lain
+  // tidak dijalankan browser. Font dari Google Fonts, gambar produk boleh dari https (admin bisa memakai link gambar).
+  // connect-src 'self': website hanya memanggil API di alamat yang sama.
+  app.use((req, res, next) => {
+    res.setHeader('Content-Security-Policy', [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com",
+      "img-src 'self' data: https:",
+      "connect-src 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+    ].join('; '))
+    next()
+  })
+
   // Alamat lain (/menu/3, /profil, ...) dijawab index.html, lalu React Router yang memilih halamannya.
   // Alamat yang berbentuk file (ada titik, contoh /images/salah.png) tetap 404, supaya gambar rusak tidak terlihat seperti halaman.
   app.get('/{*path}', (req, res) => {

@@ -124,3 +124,11 @@ describe('kabar pesanan', () => {
     assert.match(email.subject, /kedaluwarsa/i)
   })
 })
+
+test('di production tanpa SMTP, isi email (link reset password) tidak dicetak ke log', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e',
+    "const { sendEmail } = await import('./mailer.js'); await sendEmail({ to: 'a@example.test', subject: 'Reset', text: 'RAHASIA-LINK-123' })"],
+  { cwd: new URL('..', import.meta.url), env: { ...process.env, NODE_ENV: 'production', SMTP_HOST: '' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  assert.equal(output.includes('RAHASIA-LINK-123'), false)
+})
