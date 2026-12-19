@@ -5,17 +5,17 @@ import { checkVoucher } from '../utils/order'
 import Icon from './Icon'
 
 export default function VoucherInput({ subtotal }) {
-  const { voucherCode, setVoucherCode } = useShop()
+  const { voucherCode, setVoucherCode, vouchers } = useShop()
   // Kode yang sedang diketik, belum tentu dipakai.
   const [input, setInput] = useState('')
   // Alasan voucher ditolak. '' artinya tidak ada pesan.
   const [message, setMessage] = useState('')
 
-  const status = voucherCode ? checkVoucher(voucherCode, subtotal) : null
+  const status = voucherCode ? checkVoucher(vouchers, voucherCode, subtotal) : null
 
   const apply = () => {
     if (!input.trim()) return
-    const result = checkVoucher(input, subtotal)
+    const result = checkVoucher(vouchers, input, subtotal)
     setMessage(result.message)
     if (result.voucher) {
       setVoucherCode(result.voucher.code)

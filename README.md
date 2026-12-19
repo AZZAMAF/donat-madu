@@ -99,6 +99,12 @@ psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-stock.sql
 ```
 
+**Semua database perlu menjalankan `add-vouchers.sql`**, termasuk database baru setelah `schema.sql`. File ini membuat tabel `vouchers` dan mengisi voucher bawaan. Aman dijalankan berkali-kali: voucher yang sudah ada tidak ditimpa.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-vouchers.sql
+```
+
 **Semua database** sebaiknya menjalankan `add-indexes.sql`, supaya daftar pesanan tetap cepat saat pesanannya sudah banyak. File ini aman dijalankan berkali-kali.
 
 ```bash
@@ -368,14 +374,14 @@ Alamat `/api/auth/...` disediakan Better Auth. Library ini juga punya alamat baw
 
 ## Batasan yang perlu diketahui
 
-Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersimpan di database. Yang masih di `localStorage` hanya keranjang, wishlist, dan voucher yang dipilih.
+Produk, voucher, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersimpan di database. Yang masih di `localStorage` hanya keranjang, wishlist, dan voucher yang dipilih.
 
 - Login Google dan Midtrans baru aktif kalau kuncinya diisi di `.env`. Tanpa itu, tombol Google tidak tampil dan pembayaran memakai simulasi.
 - Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya dikembalikan toko di luar website, lalu admin menekan "Tandai sudah refund".
 - Pesanan yang sudah dibatalkan tidak bisa diubah ke status lain lagi.
 - Pesanan yang dibuat sebelum ada login tidak punya pemilik di database, jadi tidak bisa dibatalkan atau dibayar.
-- Aturan voucher dan ongkir ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya. `npm test` gagal kalau keduanya berbeda.
-- Voucher hanya berlaku sampai tanggal `validUntil` (jam Jakarta), dicek di client dan server. Semua voucher sekarang berakhir 31 Desember 2026. Perpanjang tanggalnya di kedua file kalau promo masih jalan.
+- Voucher disimpan di tabel `vouchers` dan diatur admin di tab **Voucher** dashboard: tambah, ubah, perpanjang, hapus, dan kembalikan. Kode voucher tidak bisa diubah atau dipakai ulang, karena pesanan lama menyimpan kodenya. Cara hitung potongan ada di `server/vouchers.js` dan `client/src/utils/order.js`, dan ongkir (`SHIPPING_FEE`) ada di `server/vouchers.js` dan `client/src/data/vouchers.js`. Kalau diubah, ubah dua-duanya. `npm test` gagal kalau hasilnya berbeda.
+- Voucher hanya berlaku sampai tanggal "Berlaku sampai" (jam Jakarta), dicek di client dan server. Voucher bawaan berakhir 31 Desember 2026. Perpanjang lewat tab Voucher kalau promonya masih jalan.
 - Pesanan online yang tidak dibayar dalam 24 jam sejak dibuat, atau yang pembayarannya gagal, otomatis dibatalkan. Batasnya diatur di `PAYMENT_DEADLINE_HOURS` (`server/config.js`). Pengecekannya berjalan saat server menyala, setiap 10 menit, dan saat daftar pesanan atau halaman bayar dibuka. Pesanan COD tidak ikut dibatalkan.
 - Stok produk diisi admin di form produk. Kosong artinya tidak dibatasi, 0 artinya habis. Stok berkurang saat pesanan dibuat (dicek lagi di server, jadi dua pembeli tidak bisa membeli stok terakhir yang sama), dan kembali saat pesanan yang belum dikirim dibatalkan, lewat trigger `orders_return_stock` di database. Pesanan yang sudah dikirim atau selesai lalu dibatalkan tidak mengembalikan stok.
 - Pesanan online baru bisa diubah ke Diproses, Dikirim, atau Selesai setelah lunas. COD bisa langsung diproses.

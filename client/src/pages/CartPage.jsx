@@ -10,8 +10,8 @@ import { formatRupiah } from '../utils/format'
 import { calculateTotals } from '../utils/order'
 
 export default function CartPage() {
-  const { cart, changeQty, removeFromCart, clearCart, voucherCode, totalQty, getMaxQty } = useShop()
-  const totals = calculateTotals(cart, voucherCode)
+  const { cart, changeQty, removeFromCart, clearCart, voucherCode, totalQty, getMaxQty, vouchers } = useShop()
+  const totals = calculateTotals(cart, voucherCode, 'antar', vouchers)
 
   return (
     <PageShell title="Keranjang Belanja" eyebrow={`${totalQty} item`} breadcrumb={[{ label: 'Keranjang' }]}>

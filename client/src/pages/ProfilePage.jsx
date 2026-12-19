@@ -7,7 +7,6 @@ import Icon from '../components/Icon'
 import PageShell from '../components/PageShell'
 import StatusBadge from '../components/StatusBadge'
 import { useShop } from '../context/ShopContext'
-import { VOUCHERS } from '../data/vouchers'
 import { formatRupiah, formatTanggal } from '../utils/format'
 import { canCancelOrder, canPayOrder, getOrderStatusText, isVoucherActive } from '../utils/order'
 
@@ -383,7 +382,7 @@ function AccountTab() {
 }
 
 function VoucherTab() {
-  const { voucherCode, setVoucherCode, showToast } = useShop()
+  const { voucherCode, setVoucherCode, showToast, vouchers } = useShop()
   return (
     <section>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -392,7 +391,7 @@ function VoucherTab() {
       </div>
       <ul className="grid gap-4 md:grid-cols-2">
         {/* Voucher yang sudah berakhir tidak ditampilkan, karena server akan menolaknya. */}
-        {VOUCHERS.filter((v) => isVoucherActive(v)).map((v) => {
+        {vouchers.filter((v) => isVoucherActive(v)).map((v) => {
           const selected = voucherCode === v.code
           return (
             <li key={v.code} className={`flex items-center gap-4 rounded-[16px] border bg-white p-4 ${selected ? 'border-secondary ring-2 ring-primary/40' : 'border-neutral-dark/10'}`}>

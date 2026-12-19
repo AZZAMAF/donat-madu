@@ -64,6 +64,24 @@ export function ShopProvider({ children }) {
     loadMenu()
   }, [loadMenu])
 
+  // --- VOUCHER ---
+  // Voucher yang masih bisa dipakai hari ini, dari tabel vouchers (GET /api/vouchers).
+  // Kosong saat server mati: semua kode voucher dianggap tidak ada, dan server tetap mengecek ulang saat checkout.
+  const [vouchers, setVouchers] = useState([])
+  const loadVouchers = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/vouchers`)
+      if (!response.ok) throw new Error('Server menjawab dengan status ' + response.status)
+      const data = await response.json()
+      setVouchers(data.vouchers)
+    } catch (fetchError) {
+      console.error('Gagal memuat voucher:', fetchError)
+    }
+  }, [])
+  useEffect(() => {
+    loadVouchers()
+  }, [loadVouchers])
+
   const products = baseMenu
   // Mencari satu produk. Number() dipakai karena id dari URL berupa teks.
   // [products]: fungsi ini dibuat ulang hanya saat daftar produk berubah.
@@ -115,6 +133,24 @@ export function ShopProvider({ children }) {
   const deleteProduct = async (id) => {
     const result = await adminRequest(`/menu/${id}`, 'DELETE')
     if (result.ok) await loadMenu()
+    return result
+  }
+
+  // Admin menyimpan voucher. isNew true = voucher baru (POST), false = mengubah voucher lama (PUT).
+  // Setelah berhasil, daftar voucher toko diambil ulang, supaya halaman Promo dan checkout ikut berubah.
+  const saveVoucher = async (voucher, isNew) => {
+    const result = isNew
+      ? await adminRequest('/vouchers', 'POST', voucher)
+      : await adminRequest(`/vouchers/${voucher.code}`, 'PUT', voucher)
+    if (result.ok) await loadVouchers()
+    return result
+  }
+  // Admin menghapus (isActive false) atau mengembalikan (isActive true) voucher.
+  const setVoucherActive = async (code, isActive) => {
+    const result = isActive
+      ? await adminRequest(`/vouchers/${code}/restore`, 'POST')
+      : await adminRequest(`/vouchers/${code}`, 'DELETE')
+    if (result.ok) await loadVouchers()
     return result
   }
 
@@ -742,6 +778,7 @@ export function ShopProvider({ children }) {
     wishlist, isWishlisted, toggleWishlist,
     user, isSessionLoading, isAddressesLoading, lastEmail, register, login, loginWithGoogle, isGoogleLoginEnabled, logout, updateProfile, requestPasswordReset, resetPassword, resendVerificationEmail, saveAddress, deleteAddress, setDefaultAddress,
     orders, isOrdersLoading, placeOrder, checkPayment, getPaymentUrl, payOrder, cancelOrder, getOrder,
+    vouchers, saveVoucher, setVoucherActive,
     adminGet, loadAdminOrders, loadAdminSummary, updateOrderStatus, markRefunded,
     toast, showToast,
   }

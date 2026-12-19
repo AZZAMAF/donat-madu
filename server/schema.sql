@@ -142,3 +142,5 @@ CREATE TABLE IF NOT EXISTS "rateLimit" (
 );
 
 COMMIT;
+
+-- Voucher: lihat add-vouchers.sql (tabel dan voucher bawaan). Jalankan file itu setelah schema.sql.

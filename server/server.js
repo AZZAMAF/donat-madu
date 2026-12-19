@@ -7,7 +7,7 @@ import { CLIENT_URL, ORDER_RATE_LIMIT, PAYMENT_DEADLINE_HOURS, TRUST_PROXY, WRIT
 import { deleteOldRateLimits, PostgresStore } from './rate-limit-store.js'
 import { notifyBuyer } from './notifications.js'
 import pool from './db.js'
-import { SHIPPING_FEE, VOUCHERS, calculateDiscount, isVoucherActive } from './vouchers.js'
+import { SHIPPING_FEE, calculateDiscount, findVoucher, isVoucherActive, toVoucher } from './vouchers.js'
 import { cancelPayment, createPayment, getPaymentStatus, IS_SIMULATION, simulatePayment, verifyCallback } from './payment-gateway.js'
 
 const app = express()
@@ -241,6 +241,23 @@ app.get('/api/config', (req, res) => {
   res.json({ googleLogin: GOOGLE_LOGIN_ENABLED })
 })
 
+// GET /api/vouchers: voucher yang masih bisa dipakai hari ini, untuk halaman Promo, keranjang, dan checkout.
+// Voucher yang sudah berakhir atau dihapus admin tidak ikut, supaya pembeli tidak menyalin kode yang pasti ditolak.
+app.get('/api/vouchers', async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT * FROM vouchers
+       WHERE is_active AND valid_until >= (now() AT TIME ZONE 'Asia/Jakarta')::date
+       ORDER BY valid_until, code`
+    )
+    const vouchers = result.rows.map(toVoucher).filter((voucher) => isVoucherActive(voucher))
+    res.json({ vouchers: vouchers })
+  } catch (error) {
+    console.error('Gagal mengambil voucher:', error)
+    res.status(500).json({ message: 'Gagal memuat voucher.' })
+  }
+})
+
 // GET /api/menu: mengirim semua kategori dan donat untuk halaman toko.
 app.get('/api/menu', async (req, res) => {
   try {
@@ -298,7 +315,8 @@ app.post('/api/orders', async (req, res) => {
   const note = String(body.note || '').trim()
   const deliveryMethod = body.deliveryMethod
   const paymentMethod = body.paymentMethod
-  const voucherCode = body.voucherCode || null
+  // Disimpan dengan huruf besar, sama dengan kode di tabel vouchers.
+  const voucherCode = body.voucherCode ? String(body.voucherCode).trim().toUpperCase() : null
   const cartItems = body.items
 
   // 3. Cek input. Frontend juga mengecek, tapi orang bisa mengirim request tanpa lewat website.
@@ -357,7 +375,7 @@ app.post('/api/orders', async (req, res) => {
 
     let discount = 0
     if (voucherCode) {
-      const voucher = VOUCHERS.find((item) => item.code === voucherCode)
+      const voucher = await findVoucher(client, voucherCode)
       if (!voucher || !isVoucherActive(voucher) || subtotal < voucher.minSpend) {
         return res.status(400).json({ message: 'Voucher tidak bisa dipakai untuk pesanan ini.' })
       }
@@ -1430,6 +1448,157 @@ app.delete('/api/admin/menu/:id', async (req, res) => {
 
 // GET /api/admin/deleted-menu: produk yang sudah dihapus (disembunyikan), supaya admin bisa mengembalikannya.
 // Alamatnya bukan /api/admin/menu/deleted, karena 'deleted' akan dibaca sebagai id produk.
+// ---- VOUCHER (ADMIN) ----
+
+// Mengecek isi form voucher dari dashboard admin.
+// Hasilnya { voucher } kalau benar, atau { message } kalau ada yang salah.
+function readVoucherInput(body) {
+  const input = body || {}
+  const code = String(input.code || '').trim().toUpperCase()
+  const title = String(input.title || '').trim()
+  const description = String(input.description || '').trim()
+  const type = input.type
+  const minSpend = input.minSpend
+  const color = String(input.color || '')
+  const validUntil = String(input.validUntil || '')
+  // Rupiah dan persen harus angka bulat. Kosong (null) hanya boleh untuk kolom yang memang tidak dipakai.
+  const isWholeNumber = (value) => Number.isInteger(value) && value >= 0 && value <= 10000000
+
+  if (!/^[A-Z0-9]{3,20}$/.test(code)) {
+    return { message: 'Kode voucher 3 sampai 20 huruf atau angka, tanpa spasi.' }
+  }
+  if (title.length < 3 || title.length > 80) {
+    return { message: 'Judul voucher 3 sampai 80 karakter.' }
+  }
+  if (description.length > 300) {
+    return { message: 'Deskripsi voucher maksimal 300 karakter.' }
+  }
+  if (!isWholeNumber(minSpend)) {
+    return { message: 'Minimal belanja harus angka bulat 0 atau lebih.' }
+  }
+  // Tanggal harus ada di kalender. new Date('2099-02-30') menjadi 2 Maret, jadi hasilnya dibandingkan lagi.
+  const date = new Date(validUntil + 'T00:00:00Z')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(validUntil) || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== validUntil) {
+    return { message: 'Tanggal berakhir tidak valid.' }
+  }
+  if (!/^#[0-9A-Fa-f]{6}$/.test(color)) {
+    return { message: 'Warna harus kode warna, contoh #F2A81D.' }
+  }
+
+  let value = null
+  let maxDiscount = null
+  if (type === 'percent') {
+    value = input.value
+    maxDiscount = input.maxDiscount
+    if (!Number.isInteger(value) || value < 1 || value > 100) {
+      return { message: 'Diskon persen harus 1 sampai 100.' }
+    }
+    if (!isWholeNumber(maxDiscount) || maxDiscount < 1) {
+      return { message: 'Isi batas potongan untuk diskon persen.' }
+    }
+  } else if (type === 'fixed') {
+    value = input.value
+    if (!isWholeNumber(value) || value < 1) {
+      return { message: 'Potongan harus angka bulat lebih dari 0.' }
+    }
+    // Potongan lebih besar dari minimal belanja membuat pesanan murah jadi gratis.
+    if (value > minSpend) {
+      return { message: 'Potongan tidak boleh lebih besar dari minimal belanja.' }
+    }
+  } else if (type !== 'shipping') {
+    return { message: 'Jenis voucher tidak valid.' }
+  }
+
+  return {
+    voucher: { code, title, description, type, value, maxDiscount, minSpend, color, validUntil, isFlash: input.isFlash === true },
+  }
+}
+
+// GET /api/admin/vouchers: semua voucher, termasuk yang sudah berakhir dan yang dihapus.
+app.get('/api/admin/vouchers', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM vouchers ORDER BY is_active DESC, valid_until DESC, code')
+    res.json({ vouchers: result.rows.map(toVoucher) })
+  } catch (error) {
+    console.error('Gagal mengambil voucher admin:', error)
+    res.status(500).json({ message: 'Gagal memuat voucher.' })
+  }
+})
+
+// POST /api/admin/vouchers: menambah voucher baru.
+app.post('/api/admin/vouchers', async (req, res) => {
+  const input = readVoucherInput(req.body)
+  if (input.message) {
+    return res.status(400).json({ message: input.message })
+  }
+  const v = input.voucher
+  try {
+    const result = await pool.query(
+      `INSERT INTO vouchers (code, title, description, type, value, max_discount, min_spend, color, valid_until, is_flash)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (code) DO NOTHING
+       RETURNING *`,
+      [v.code, v.title, v.description, v.type, v.value, v.maxDiscount, v.minSpend, v.color, v.validUntil, v.isFlash]
+    )
+    // Kode yang sama tidak boleh dipakai lagi, termasuk kode voucher yang sudah dihapus,
+    // karena pesanan lama menyimpan kode itu.
+    if (result.rowCount === 0) {
+      return res.status(409).json({ message: 'Kode voucher sudah dipakai. Pilih kode lain.' })
+    }
+    res.status(201).json({ voucher: toVoucher(result.rows[0]) })
+  } catch (error) {
+    console.error('Gagal menambah voucher:', error)
+    res.status(500).json({ message: 'Voucher gagal disimpan. Coba lagi.' })
+  }
+})
+
+// PUT /api/admin/vouchers/:code: mengubah voucher, termasuk memperpanjang tanggal berakhirnya.
+// Kodenya sendiri tidak bisa diubah, karena pesanan lama menyimpan kode itu.
+app.put('/api/admin/vouchers/:code', async (req, res) => {
+  const input = readVoucherInput({ ...req.body, code: req.params.code })
+  if (input.message) {
+    return res.status(400).json({ message: input.message })
+  }
+  const v = input.voucher
+  try {
+    const result = await pool.query(
+      `UPDATE vouchers
+       SET title = $2, description = $3, type = $4, value = $5, max_discount = $6,
+           min_spend = $7, color = $8, valid_until = $9, is_flash = $10
+       WHERE code = $1
+       RETURNING *`,
+      [v.code, v.title, v.description, v.type, v.value, v.maxDiscount, v.minSpend, v.color, v.validUntil, v.isFlash]
+    )
+    if (result.rowCount === 0) {
+      return res.status(404).json({ message: 'Voucher tidak ditemukan.' })
+    }
+    res.json({ voucher: toVoucher(result.rows[0]) })
+  } catch (error) {
+    console.error('Gagal mengubah voucher:', error)
+    res.status(500).json({ message: 'Voucher gagal disimpan. Coba lagi.' })
+  }
+})
+
+// DELETE /api/admin/vouchers/:code: menghapus voucher. Barisnya hanya ditandai is_active = false.
+// POST /api/admin/vouchers/:code/restore: mengembalikan voucher yang dihapus.
+for (const [method, path, isActive] of [['delete', '/api/admin/vouchers/:code', false], ['post', '/api/admin/vouchers/:code/restore', true]]) {
+  app[method](path, async (req, res) => {
+    try {
+      const result = await pool.query(
+        'UPDATE vouchers SET is_active = $2 WHERE code = $1 RETURNING *',
+        [String(req.params.code).toUpperCase(), isActive]
+      )
+      if (result.rowCount === 0) {
+        return res.status(404).json({ message: 'Voucher tidak ditemukan.' })
+      }
+      res.json({ voucher: toVoucher(result.rows[0]) })
+    } catch (error) {
+      console.error('Gagal mengubah voucher:', error)
+      res.status(500).json({ message: 'Voucher gagal diubah. Coba lagi.' })
+    }
+  })
+}
+
 app.get('/api/admin/deleted-menu', async (req, res) => {
   try {
     const result = await pool.query(

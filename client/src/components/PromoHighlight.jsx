@@ -1,5 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom'
-import { PROMO_SLIDES, VOUCHERS } from '../data/vouchers'
+import { useShop } from '../context/ShopContext'
+import { PROMO_SLIDES } from '../data/vouchers'
 import { getActivePromoSlides } from '../utils/order'
 import PromoCarousel from './PromoCarousel'
 import SectionHeading from './SectionHeading'
@@ -7,8 +8,9 @@ import SectionHeading from './SectionHeading'
 // Carousel promo di landing page. Klik slide membawa ke halaman Promo yang lengkap.
 export default function PromoHighlight() {
   const navigate = useNavigate()
+  const { vouchers } = useShop()
   // Slide yang vouchernya sudah berakhir tidak ditampilkan.
-  const slides = getActivePromoSlides(PROMO_SLIDES, VOUCHERS)
+  const slides = getActivePromoSlides(PROMO_SLIDES, vouchers)
   // Tidak ada promo yang berlaku: bagian promo di landing page disembunyikan.
   if (slides.length === 0) return null
 
