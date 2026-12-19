@@ -551,6 +551,14 @@ export function ShopProvider({ children }) {
   }
 
   // Keluar dari akun. Session di database ikut dihapus, jadi cookie lama tidak bisa dipakai lagi.
+  // Menghapus akun yang sedang masuk. password kosong untuk akun Google (server meminta login ulang).
+  // Setelah berhasil, akun dikeluarkan dari layar, dan keranjang serta wishlist di browser ikut kosong.
+  const deleteAccount = async (password) => {
+    const result = await apiRequest('/api/account/delete', 'POST', { password: password })
+    if (result.ok) setAccount(null)
+    return result
+  }
+
   const logout = async () => {
     try {
       const { error: authError } = await authClient.signOut()
@@ -936,7 +944,7 @@ export function ShopProvider({ children }) {
     cart, isCartOpen, setIsCartOpen, addToCart, removeFromCart, changeQty, clearCart, totalQty, getMaxQty,
     voucherCode, setVoucherCode,
     wishlist, isWishlisted, toggleWishlist,
-    user, isSessionLoading, isAddressesLoading, lastEmail, register, login, loginWithGoogle, isGoogleLoginEnabled, logout, updateProfile, requestPasswordReset, resetPassword, resendVerificationEmail, saveAddress, deleteAddress, setDefaultAddress,
+    user, isSessionLoading, isAddressesLoading, lastEmail, register, login, loginWithGoogle, isGoogleLoginEnabled, logout, updateProfile, requestPasswordReset, resetPassword, resendVerificationEmail, deleteAccount, saveAddress, deleteAddress, setDefaultAddress,
     orders, isOrdersLoading, placeOrder, checkPayment, getPaymentUrl, payOrder, cancelOrder, getOrder,
     vouchers, saveVoucher, setVoucherActive,
     loadReviews, loadMyReview, saveMyReview, deleteMyReview, setReviewHidden,

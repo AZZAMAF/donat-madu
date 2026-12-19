@@ -249,6 +249,30 @@ test('pembeli dengan pesanan selesai menulis ulasan, lalu ulasannya tampil di ha
   assert.equal(saved.rows[0].rating, 4)
 })
 
+test('pembeli menghapus akunnya dari tab Data Diri, lalu kembali ke beranda tanpa akun', { skip }, async () => {
+  const leaving = await createUser('UI Hapus Akun')
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  try {
+    await context.addCookies(leaving.cookie.split('; ').map((pair) => {
+      const index = pair.indexOf('=')
+      return { name: pair.slice(0, index), value: pair.slice(index + 1), domain: 'localhost', path: '/' }
+    }))
+    const tab = await context.newPage()
+    tab.on('pageerror', (error) => browserErrors.push(error.message))
+    await tab.goto(APP_URL + '/profil#akun')
+    await tab.getByRole('button', { name: 'Hapus akun saya' }).click()
+    await tab.getByLabel('Password', { exact: true }).fill('salah-sekali-123')
+    await tab.getByRole('button', { name: 'Ya, hapus permanen' }).click()
+    await tab.getByText('Password salah.').waitFor()
+    await tab.getByLabel('Password', { exact: true }).fill('rahasia-tes-123')
+    await tab.getByRole('button', { name: 'Ya, hapus permanen' }).click()
+    await tab.waitForURL(APP_URL + '/')
+    assert.equal((await pool.query('SELECT 1 FROM "user" WHERE id = $1', [leaving.id])).rowCount, 0)
+  } finally {
+    await context.close()
+  }
+})
+
 test('tidak ada error di console browser', { skip }, () => {
   assert.deepEqual(browserErrors, [])
 })

@@ -5,6 +5,7 @@ import CancelOrderButton from '../components/CancelOrderButton'
 import EmptyState from '../components/EmptyState'
 import Icon from '../components/Icon'
 import PageShell from '../components/PageShell'
+import PasswordInput from '../components/PasswordInput'
 import StatusBadge from '../components/StatusBadge'
 import { useShop } from '../context/ShopContext'
 import { formatRupiah, formatTanggal } from '../utils/format'
@@ -363,6 +364,7 @@ function AccountTab() {
   }
 
   return (
+    <>
     <section className="rounded-[20px] border border-neutral-dark/10 bg-[#FFFDF8] p-6">
       <h2 className="mb-5 font-headline text-3xl text-neutral-dark">Data Diri</h2>
       <form onSubmit={save} className="grid gap-4 sm:grid-cols-2">
@@ -377,6 +379,63 @@ function AccountTab() {
           <button type="submit" disabled={isSaving} className="rounded-full bg-neutral-dark px-6 py-2.5 font-semibold text-white hover:bg-choco-dark disabled:opacity-60">{isSaving ? 'Menyimpan...' : 'Simpan Perubahan'}</button>
         </div>
       </form>
+    </section>
+    {user.role !== 'admin' && <DeleteAccountSection />}
+    </>
+  )
+}
+
+// Bagian "Hapus Akun" di tab Data Diri. Dua langkah: tombol membuka konfirmasi, lalu password diketik
+// (akun Google: cukup baru masuk). Aturan sebenarnya dicek di server (POST /api/account/delete).
+function DeleteAccountSection() {
+  const { user, deleteAccount, showToast } = useShop()
+  const navigate = useNavigate()
+  const [isOpen, setIsOpen] = useState(false)
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [isDeleting, setIsDeleting] = useState(false)
+  const isGoogle = user.provider === 'google'
+
+  const submit = async (event) => {
+    event.preventDefault()
+    if (!isGoogle && !password) return setError('Ketik password kamu untuk menghapus akun.')
+    setIsDeleting(true)
+    const result = await deleteAccount(isGoogle ? '' : password)
+    setIsDeleting(false)
+    if (!result.ok) return setError(result.message || 'Akun gagal dihapus.')
+    showToast('Akun kamu sudah dihapus.')
+    navigate('/')
+  }
+
+  return (
+    <section className="rounded-[20px] border border-accent-red/25 bg-[#FFFDF8] p-6" aria-labelledby="judul-hapus-akun">
+      <h2 id="judul-hapus-akun" className="mb-2 font-headline text-2xl text-neutral-dark">Hapus Akun</h2>
+      <p className="mb-4 text-sm leading-relaxed text-neutral-dark/70">
+        Akun, alamat, keranjang, wishlist, dan ulasanmu dihapus permanen. Riwayat pesanan tetap disimpan toko untuk pembukuan,
+        tapi nama, nomor HP, dan alamatnya dikosongkan. Akun belum bisa dihapus kalau masih ada pesanan yang berjalan.
+      </p>
+      {!isOpen ? (
+        <button type="button" onClick={() => setIsOpen(true)} className="rounded-full border border-accent-red/50 px-5 py-2.5 text-sm font-semibold text-accent-red hover:bg-accent-red/5">
+          Hapus akun saya
+        </button>
+      ) : (
+        <form onSubmit={submit} className="grid gap-3 sm:max-w-sm" noValidate>
+          {isGoogle ? (
+            <p className="text-sm text-neutral-dark/70">Akun ini masuk dengan Google. Kalau kamu masuk lebih dari 15 menit yang lalu, keluar lalu masuk lagi dulu.</p>
+          ) : (
+            <label htmlFor="password-hapus-akun" className="text-sm font-semibold text-neutral-dark">Password
+              <PasswordInput id="password-hapus-akun" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" className="mt-1" />
+            </label>
+          )}
+          {error && <p role="alert" className="text-sm text-accent-red">{error}</p>}
+          <div className="flex flex-wrap gap-3">
+            <button type="submit" disabled={isDeleting} className="rounded-full bg-accent-red px-5 py-2.5 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60">
+              {isDeleting ? 'Menghapus...' : 'Ya, hapus permanen'}
+            </button>
+            <button type="button" onClick={() => { setIsOpen(false); setPassword(''); setError('') }} className="text-sm font-semibold text-neutral-dark/60 hover:text-neutral-dark">Batal</button>
+          </div>
+        </form>
+      )}
     </section>
   )
 }

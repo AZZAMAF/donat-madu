@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import express from 'express'
 import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
+import { APIError } from 'better-auth/api'
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
 import { auth, GOOGLE_LOGIN_ENABLED } from './auth.js'
 import { CLIENT_URL, ORDER_RATE_LIMIT, PAYMENT_DEADLINE_HOURS, TRUST_PROXY, WRITE_RATE_LIMIT } from './config.js'
@@ -39,6 +40,10 @@ app.set('trust proxy', TRUST_PROXY)
 // supaya batas percobaan masuk dihitung per pengunjung dan tidak bisa diakali dengan header palsu.
 app.use('/api/auth', (req, res, next) => {
   req.headers['x-forwarded-for'] = req.ip
+  // Hapus akun hanya lewat POST /api/account/delete, yang meminta password atau login ulang lebih dulu.
+  if (req.path === '/delete-user' || req.path.startsWith('/delete-user/')) {
+    return res.status(404).json({ message: 'Alamat API tidak ditemukan.' })
+  }
   next()
 })
 
@@ -905,6 +910,51 @@ async function changeAddresses(userId, work) {
 }
 
 app.use('/api/addresses', requireLogin)
+
+// ---- HAPUS AKUN ----
+// Akun dengan password: password harus diketik lagi. Akun Google (tanpa password): harus baru masuk,
+// paling lama ACCOUNT_DELETE_LOGIN_MINUTES menit yang lalu, supaya orang yang meminjam HP tidak bisa menghapus akun.
+// Aturan lain (admin, pesanan berjalan, pesanan lama dianonimkan) ada di prepareAccountDeletion (auth.js).
+const ACCOUNT_DELETE_LOGIN_MINUTES = 15
+app.post('/api/account/delete', requireLogin, async (req, res) => {
+  const password = typeof (req.body || {}).password === 'string' ? req.body.password : ''
+  try {
+    const credential = await pool.query(
+      "SELECT 1 FROM account WHERE \"userId\" = $1 AND \"providerId\" = 'credential' AND password IS NOT NULL",
+      [req.user.id]
+    )
+    const hasPassword = credential.rowCount > 0
+    if (hasPassword && !password) {
+      return res.status(400).json({ message: 'Ketik password kamu untuk menghapus akun.' })
+    }
+    if (!hasPassword) {
+      const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+      const minutes = (Date.now() - new Date(session.session.createdAt).getTime()) / 60000
+      if (minutes > ACCOUNT_DELETE_LOGIN_MINUTES) {
+        return res.status(403).json({
+          message: `Demi keamanan, keluar lalu masuk lagi dengan Google, kemudian hapus akun dalam ${ACCOUNT_DELETE_LOGIN_MINUTES} menit.`,
+        })
+      }
+    }
+    const { headers } = await auth.api.deleteUser({
+      body: hasPassword ? { password: password } : {},
+      headers: fromNodeHeaders(req.headers),
+      returnHeaders: true,
+    })
+    // Cookie login ikut dihapus dari browser.
+    const cookies = headers.getSetCookie()
+    if (cookies.length) res.setHeader('Set-Cookie', cookies)
+    res.json({ message: 'Akun dihapus.' })
+  } catch (error) {
+    // Error dari Better Auth: password salah, atau ditolak prepareAccountDeletion.
+    if (error instanceof APIError) {
+      const message = error.body?.code === 'INVALID_PASSWORD' ? 'Password salah.' : error.body?.message || 'Akun gagal dihapus.'
+      return res.status(400).json({ message: message })
+    }
+    console.error('Gagal menghapus akun:', error)
+    res.status(500).json({ message: 'Akun gagal dihapus. Coba lagi.' })
+  }
+})
 
 // ---- ULASAN DONAT ----
 // Siapa saja boleh membaca ulasan. Menulis ulasan hanya untuk pembeli yang pesanannya berisi donat itu

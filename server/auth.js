@@ -34,6 +34,36 @@ function checkProfileFields(data) {
 // Login Google aktif kalau GOOGLE_CLIENT_ID dan GOOGLE_CLIENT_SECRET diisi di .env (lihat README).
 export const GOOGLE_LOGIN_ENABLED = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET)
 
+// Status pesanan yang masih berjalan. Akun dengan pesanan seperti ini belum boleh dihapus,
+// karena toko masih perlu menghubungi pembelinya.
+const ACTIVE_FULFILLMENT = ['menunggu', 'diproses', 'dikirim']
+
+// Aturan sebelum akun dihapus:
+// - Akun admin tidak bisa dihapus dari halaman Profil, supaya toko tidak kehilangan admin.
+// - Pesanan yang masih berjalan harus selesai atau dibatalkan dulu.
+// - Pesanan lama tidak dihapus (dibutuhkan laporan penjualan dan pembukuan), tapi dilepas dari akun
+//   dan data pribadinya dikosongkan: nama, nomor HP, alamat, dan catatan.
+// Alamat, keranjang, wishlist, ulasan, dan session ikut terhapus bersama akun (ON DELETE CASCADE).
+export async function prepareAccountDeletion(user) {
+  if (user.role === 'admin') {
+    throw new APIError('BAD_REQUEST', { message: 'Akun admin tidak bisa dihapus dari halaman Profil.' })
+  }
+  const active = await pool.query(
+    'SELECT count(*)::int AS total FROM orders WHERE user_id = $1 AND fulfillment_status = ANY($2) AND status NOT IN (\'expired\', \'failed\', \'cancelled\')',
+    [user.id, ACTIVE_FULFILLMENT]
+  )
+  if (active.rows[0].total > 0) {
+    throw new APIError('BAD_REQUEST', {
+      message: 'Masih ada pesanan yang berjalan. Tunggu sampai selesai, atau batalkan dulu, lalu hapus akun.',
+    })
+  }
+  await pool.query(
+    `UPDATE orders SET user_id = NULL, customer_name = 'Akun dihapus', customer_phone = '', customer_address = '', note = ''
+     WHERE user_id = $1`,
+    [user.id]
+  )
+}
+
 export const auth = betterAuth({
   // Memakai koneksi database yang sama dengan menu dan pesanan, supaya tidak ada dua pool.
   database: pool,
@@ -106,6 +136,15 @@ export const auth = betterAuth({
   },
 
   user: {
+    // Hapus akun. Dipanggil dari POST /api/account/delete (server.js), yang lebih dulu meminta password
+    // atau login ulang. Alamat bawaan /api/auth/delete-user ditutup, supaya langkah itu tidak bisa dilewati.
+    deleteUser: {
+      enabled: true,
+      // Dijalankan sebelum akun dihapus. Error di sini membatalkan penghapusan.
+      beforeDelete: async (user) => {
+        await prepareAccountDeletion(user)
+      },
+    },
     // Kolom tambahan di tabel user. Nama dan email sudah disediakan Better Auth.
     additionalFields: {
       // Nomor HP dari form daftar, dipakai untuk mengisi form checkout.
