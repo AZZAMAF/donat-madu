@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { CLIENT_URL, PAYMENT_DEADLINE_HOURS } from './config.js'
 import pool from './db.js'
 
 // SIMULASI PAYMENT GATEWAY. Tidak ada uang sungguhan.
@@ -9,8 +10,6 @@ import pool from './db.js'
 // data itu ada di server milik gateway dan kita hanya bisa menanyakannya.
 
 const PORT = process.env.PORT || 3001
-// Alamat website, tempat halaman bayar simulasi berada.
-const CLIENT_URL = 'http://localhost:5173'
 
 // Tanpa token, siapa pun bisa mengirim callback palsu. Jadi server lebih baik berhenti daripada jalan tanpa ini.
 if (!process.env.PAYMENT_CALLBACK_TOKEN) {
@@ -23,10 +22,14 @@ export async function createPayment(order) {
   // Id acak, supaya alamat halaman bayar orang lain tidak bisa ditebak.
   const paymentId = crypto.randomUUID()
 
-  // status, created_at, dan expires_at (24 jam) memakai nilai default dari tabel.
+  // Batas bayar dihitung dari waktu pesanan dibuat, bukan dari waktu link bayar dibuka.
+  // Jadi pembeli yang baru membuka link di jam ke-23 tetap hanya punya sisa 1 jam.
+  // Gateway asli juga menerima batas waktu seperti ini (biasanya bernama expiry atau expired_at).
+  // status dan created_at memakai nilai default dari tabel.
   await pool.query(
-    'INSERT INTO fake_payments (id, order_code, amount) VALUES ($1, $2, $3)',
-    [paymentId, order.order_code, order.total]
+    `INSERT INTO fake_payments (id, order_code, amount, expires_at)
+     VALUES ($1, $2, $3, $4::timestamptz + make_interval(hours => $5))`,
+    [paymentId, order.order_code, order.total, order.created_at, PAYMENT_DEADLINE_HOURS]
   )
 
   return { paymentId: paymentId, paymentUrl: CLIENT_URL + '/bayar/' + paymentId }
@@ -36,7 +39,7 @@ export async function createPayment(order) {
 // Status yang mungkin: pending, paid, failed, expired, cancelled (sama dengan status di tabel orders).
 // Gateway asli punya nama status sendiri, misalnya 'settlement'. Ubah namanya di fungsi ini.
 export async function getPaymentStatus(paymentId) {
-  // Tidak ada program yang memantau jam, jadi batas 24 jam baru dicek saat statusnya ditanyakan.
+  // Batas waktu bayar baru dicek saat statusnya ditanyakan, karena gateway palsu ini tidak punya program yang memantau jam.
   await pool.query(
     "UPDATE fake_payments SET status = 'expired' WHERE id = $1 AND status = 'pending' AND expires_at <= now()",
     [paymentId]
@@ -75,7 +78,7 @@ export function verifyCallback(req) {
 // KHUSUS SIMULASI: dijalankan saat pembeli menekan tombol di halaman /bayar.
 // newStatus berisi 'paid' atau 'failed'. Gateway asli tidak butuh fungsi ini.
 export async function simulatePayment(paymentId, newStatus) {
-  // 1. Ubah data gateway palsu. Syarat di WHERE menolak pembayaran yang sudah selesai atau lewat 24 jam.
+  // 1. Ubah data gateway palsu. Syarat di WHERE menolak pembayaran yang sudah selesai atau lewat batas waktu.
   const result = await pool.query(
     "UPDATE fake_payments SET status = $1 WHERE id = $2 AND status = 'pending' AND expires_at > now()",
     [newStatus, paymentId]

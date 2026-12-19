@@ -1,14 +1,23 @@
-import { SHIPPING_FEE, VOUCHERS } from '../data/vouchers'
+import { SHIPPING_FEE, VOUCHERS } from '../data/vouchers.js'
 
 export function findVoucher(code) {
   if (!code) return null
   return VOUCHERS.find((v) => v.code === code.trim().toUpperCase()) ?? null
 }
 
+// true kalau voucher masih berlaku hari ini, dihitung dengan jam Jakarta (WIB).
+// Harus sama dengan isVoucherActive di server/vouchers.js.
+export function isVoucherActive(voucher, now = new Date()) {
+  // Format sv-SE menghasilkan YYYY-MM-DD, jadi bisa dibandingkan langsung sebagai teks.
+  const today = now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Jakarta' })
+  return today <= voucher.validUntil
+}
+
 // Cek apakah voucher boleh dipakai untuk subtotal tertentu.
 export function checkVoucher(code, subtotal) {
   const voucher = findVoucher(code)
   if (!voucher) return { ok: false, message: 'Kode voucher tidak ditemukan.' }
+  if (!isVoucherActive(voucher)) return { ok: false, message: `Voucher ${voucher.code} sudah berakhir.` }
   if (subtotal < voucher.minSpend) {
     return {
       ok: false,
@@ -44,10 +53,54 @@ export function calculateTotals(cart, voucherCode, deliveryMethod = 'antar') {
   }
 }
 
-export const ORDER_STATUSES = ['Menunggu Konfirmasi', 'Diproses', 'Dikirim', 'Selesai', 'Dibatalkan']
+// Status pesanan yang diatur admin: kode di database (kiri) dan tulisannya di layar (kanan).
+// Kodenya harus sama dengan FULFILLMENT_STATUSES di server/server.js.
+export const FULFILLMENT_TEXT = {
+  menunggu: 'Menunggu Konfirmasi',
+  diproses: 'Diproses',
+  dikirim: 'Dikirim',
+  selesai: 'Selesai',
+  dibatalkan: 'Dibatalkan',
+}
+
+export const ORDER_STATUSES = Object.values(FULFILLMENT_TEXT)
+
+// Kebalikan FULFILLMENT_TEXT: dari tulisan di layar ke kode database, contoh 'Diproses' menjadi 'diproses'.
+export function getFulfillmentCode(text) {
+  return Object.keys(FULFILLMENT_TEXT).find((code) => FULFILLMENT_TEXT[code] === text)
+}
+
+// Mengubah satu pesanan dari server (nama kolom database) ke bentuk yang dipakai semua halaman.
+export function toClientOrder(row) {
+  const items = row.items.map((item) => ({
+    id: item.id,
+    name: item.name,
+    price: item.price,
+    image: item.image,
+    qty: item.quantity,
+  }))
+  return {
+    id: row.order_code,
+    items: items,
+    customer: { name: row.customer_name, phone: row.customer_phone, address: row.customer_address, note: row.note },
+    delivery: row.delivery_method,
+    payment: row.payment_method,
+    subtotal: row.subtotal,
+    shipping: row.shipping_fee,
+    discount: row.discount,
+    total: row.total,
+    voucherCode: row.voucher_code,
+    userEmail: row.user_email ?? null,
+    // Status dari admin, ditulis dalam bahasa Indonesia.
+    status: FULFILLMENT_TEXT[row.fulfillment_status] ?? FULFILLMENT_TEXT.menunggu,
+    // Status pembayaran asli dari database: pending, paid, expired, failed, atau cancelled.
+    paymentStatus: row.status,
+    createdAt: row.created_at,
+  }
+}
 
 // Status pembayaran dari server (kiri) dan tulisannya di layar (kanan).
-const PAYMENT_STATUS_TEXT = {
+export const PAYMENT_STATUS_TEXT = {
   pending: 'Menunggu Pembayaran',
   paid: 'Lunas',
   expired: 'Kedaluwarsa',
@@ -59,9 +112,13 @@ const PAYMENT_STATUS_TEXT = {
 export function getOrderStatusText(order) {
   // COD dibayar di tempat, jadi tidak punya status pembayaran.
   if (order.payment === 'cod') return order.status
+  // Pesanan yang dibatalkan otomatis karena tidak dibayar tepat waktu atau pembayarannya gagal
+  // ditulis sesuai penyebabnya, supaya pembeli tahu kenapa pesanannya batal.
+  if (order.status === 'Dibatalkan' && (order.paymentStatus === 'expired' || order.paymentStatus === 'failed')) {
+    return PAYMENT_STATUS_TEXT[order.paymentStatus]
+  }
   // Kalau admin sudah memproses atau pesanan dibatalkan, status itu yang lebih penting.
   if (order.status !== 'Menunggu Konfirmasi') return order.status
-  // Pesanan lama di browser belum punya paymentStatus, jadi memakai status biasa.
   return PAYMENT_STATUS_TEXT[order.paymentStatus] ?? order.status
 }
 
@@ -69,8 +126,7 @@ export function getOrderStatusText(order) {
 // Pesanan lunas tidak bisa dibatalkan sendiri, karena uangnya harus dikembalikan dulu oleh toko.
 export function canCancelOrder(order) {
   if (order?.status !== 'Menunggu Konfirmasi') return false
-  // Pesanan lama di browser belum punya paymentStatus, jadi dianggap belum dibayar.
-  return !order.paymentStatus || order.paymentStatus === 'pending'
+  return order.paymentStatus === 'pending'
 }
 
 // Tombol "Bayar sekarang" hanya untuk pesanan online yang masih menunggu pembayaran.

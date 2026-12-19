@@ -17,7 +17,7 @@ import WishlistPage from './pages/WishlistPage'
 // Peta semua halaman. Header, footer, dan notifikasi ada di MainLayout
 // supaya tampil sama di setiap halaman toko. Admin punya tampilan sendiri.
 export default function App() {
-  const { isSessionLoading } = useShop()
+  const { isSessionLoading, isOrdersLoading, isAddressesLoading } = useShop()
 
   // Halaman yang butuh data akun menunggu dulu sampai server menjawab siapa yang login.
   // Tanpa ini, orang yang sudah login akan terlempar ke halaman login setiap kali refresh.
@@ -30,9 +30,11 @@ export default function App() {
         <Route path="/promo" element={<PromoPage />} />
         <Route path="/menu/:id" element={<ProductDetailPage />} />
         <Route path="/keranjang" element={<CartPage />} />
-        <Route path="/checkout" element={isSessionLoading ? loadingText : <CheckoutPage />} />
+        {/* Menunggu alamat tersimpan juga, karena form checkout diisi dari alamat utama saat pertama tampil. */}
+        <Route path="/checkout" element={isSessionLoading || isAddressesLoading ? loadingText : <CheckoutPage />} />
         <Route path="/bayar/:paymentId" element={isSessionLoading ? loadingText : <PaymentPage />} />
-        <Route path="/pesanan-berhasil/:orderId" element={<OrderSuccessPage />} />
+        {/* Menunggu riwayat pesanan dari server, supaya pesanan tidak sempat tampil "tidak ditemukan" saat di-refresh. */}
+        <Route path="/pesanan-berhasil/:orderId" element={isSessionLoading || isOrdersLoading ? loadingText : <OrderSuccessPage />} />
         <Route path="/wishlist" element={<WishlistPage />} />
         <Route path="/login" element={isSessionLoading ? loadingText : <LoginPage />} />
         <Route path="/profil" element={isSessionLoading ? loadingText : <ProfilePage />} />

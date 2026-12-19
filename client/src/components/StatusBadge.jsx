@@ -9,6 +9,8 @@ const COLORS = {
   Lunas: 'bg-[#4E7A3A]/15 text-[#3D6230]',
   Kedaluwarsa: 'bg-accent-red/10 text-accent-red',
   Gagal: 'bg-accent-red/10 text-accent-red',
+  // Dipakai di daftar pesanan admin untuk pesanan bayar di tempat.
+  COD: 'bg-neutral-dark/10 text-neutral-dark',
 }
 
 export default function StatusBadge({ status }) {

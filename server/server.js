@@ -1,19 +1,19 @@
 import express from 'express'
 import cors from 'cors'
+import { rateLimit } from 'express-rate-limit'
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
 import { auth } from './auth.js'
+import { CLIENT_URL, ORDER_RATE_LIMIT, PAYMENT_DEADLINE_HOURS, WRITE_RATE_LIMIT } from './config.js'
 import pool from './db.js'
-import { VOUCHERS, calculateDiscount } from './vouchers.js'
+import { SHIPPING_FEE, VOUCHERS, calculateDiscount, isVoucherActive } from './vouchers.js'
 import { cancelPayment, createPayment, getPaymentStatus, simulatePayment, verifyCallback } from './payment-gateway.js'
 
 const app = express()
 const PORT = process.env.PORT || 3001
-// Kalau ubah ongkir di sini, ubah juga SHIPPING_FEE di client/src/data/vouchers.js.
-const SHIPPING_FEE = 10000
 
-// Browser memblokir request antar port yang berbeda (5173 ke 3001) kalau server tidak mengizinkan.
+// Browser memblokir request antar alamat yang berbeda (5173 ke 3001) kalau server tidak mengizinkan.
 // credentials: true mengizinkan browser ikut mengirim cookie login.
-app.use(cors({ origin: 'http://localhost:5173', credentials: true }))
+app.use(cors({ origin: CLIENT_URL, credentials: true }))
 
 // Semua alamat /api/auth/... (daftar, login, logout, baca session) diurus Better Auth.
 // Harus di atas express.json(), karena Better Auth perlu membaca body request sendiri.
@@ -21,6 +21,35 @@ app.all('/api/auth/*splat', toNodeHandler(auth))
 
 // Mengubah body JSON dari request menjadi object JavaScript di req.body.
 app.use(express.json())
+
+// Pembatas jumlah request per alamat IP, supaya satu orang tidak bisa membanjiri toko
+// dengan pesanan atau alamat palsu. Hitungannya disimpan di memori server, jadi hilang saat server di-restart.
+// Kalau nanti server dipasang di belakang proxy (misalnya Nginx atau hosting), tambahkan
+// app.set('trust proxy', 1), supaya yang dihitung IP pengunjung, bukan IP proxy.
+function createLimiter(maxRequests, message) {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 menit
+    limit: maxRequests,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { message: message },
+  })
+}
+
+// Membuat pesanan: bawaannya 20 kali per 15 menit, sudah jauh di atas kebutuhan pembeli biasa.
+const orderLimiter = createLimiter(ORDER_RATE_LIMIT, 'Terlalu banyak pesanan dalam waktu singkat. Coba lagi beberapa menit lagi.')
+// Semua perubahan lain (alamat, bayar, batal, admin): bawaannya 200 kali per 15 menit.
+const writeLimiter = createLimiter(WRITE_RATE_LIMIT, 'Terlalu banyak permintaan. Coba lagi beberapa menit lagi.')
+
+app.post('/api/orders', orderLimiter)
+// GET tidak dibatasi di sini, karena hanya membaca dan tidak mengubah database.
+// Callback dari payment gateway juga tidak dibatasi, karena semua callback datang dari IP gateway yang sama.
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.path === '/payments/callback') {
+    return next()
+  }
+  writeLimiter(req, res, next)
+})
 
 // Membuat nomor pesanan, contoh: MD-123456AB12.
 // Ada bagian acak supaya nomor pesanan orang lain tidak mudah ditebak.
@@ -55,8 +84,13 @@ async function updatePaymentStatus(order) {
 
   // Syarat status = 'pending' menjaga status yang sudah selesai tidak tertimpa
   // kalau ada dua request yang berjalan bersamaan.
+  // Pembayaran yang kedaluwarsa atau gagal tidak bisa diulang, jadi pesanannya ikut dibatalkan.
+  // Tanpa ini, pesanan itu tetap "Menunggu Konfirmasi" selamanya di dashboard admin.
   await pool.query(
-    `UPDATE orders SET status = $1, payment_type = $2, paid_at = $3
+    `UPDATE orders
+     SET status = $1, payment_type = $2, paid_at = $3,
+         fulfillment_status = CASE WHEN $1 IN ('expired', 'failed') AND fulfillment_status = 'menunggu'
+                                   THEN 'dibatalkan' ELSE fulfillment_status END
      WHERE id = $4 AND status = 'pending'`,
     [payment.status, paymentType, paidAt, order.id]
   )
@@ -64,6 +98,115 @@ async function updatePaymentStatus(order) {
   // Dibaca lagi dari database, supaya hasilnya pasti status yang tersimpan.
   const result = await pool.query('SELECT status FROM orders WHERE id = $1', [order.id])
   return result.rows[0].status
+}
+
+// Membatalkan pesanan online yang tidak dibayar sampai lewat batas waktu (PAYMENT_DEADLINE_HOURS).
+// Dipanggil sebelum daftar pesanan dibaca, sebelum membuka pembayaran, dan setiap 10 menit,
+// karena tidak ada kabar dari gateway kalau pembeli diam saja. Hasilnya jumlah pesanan yang dibatalkan.
+// Semua UPDATE memakai syarat status = 'pending', jadi aman kalau berjalan bersamaan dengan request lain.
+async function expireOldOrders() {
+  let total = 0
+
+  // 1. Pesanan yang link bayarnya tidak pernah dibuka: tidak ada pembayaran di gateway, jadi diputuskan di sini.
+  const withoutLink = await pool.query(
+    `UPDATE orders SET status = 'expired', fulfillment_status = 'dibatalkan'
+     WHERE payment_method <> 'cod' AND status = 'pending' AND payment_id IS NULL
+       AND fulfillment_status = 'menunggu'
+       AND created_at <= now() - make_interval(hours => $1)`,
+    [PAYMENT_DEADLINE_HOURS]
+  )
+  total = total + withoutLink.rowCount
+
+  // 2. Pesanan yang link bayarnya sudah dibuka: gateway yang memutuskan, karena pembeli mungkin
+  //    sudah membayar tepat sebelum batas waktu tapi kabarnya belum sampai.
+  const withLink = await pool.query(
+    `SELECT * FROM orders
+     WHERE payment_method <> 'cod' AND status = 'pending' AND payment_id IS NOT NULL
+       AND created_at <= now() - make_interval(hours => $1)`,
+    [PAYMENT_DEADLINE_HOURS]
+  )
+  for (const order of withLink.rows) {
+    // Satu pesanan yang bermasalah (misalnya data gateway tidak cocok) tidak boleh menghentikan pesanan lain.
+    try {
+      const status = await updatePaymentStatus(order)
+      if (status !== 'pending' && status !== 'paid') total = total + 1
+    } catch (error) {
+      console.error('Gagal mengecek pembayaran ' + order.order_code + ':', error.message)
+    }
+  }
+
+  // 3. Pesanan lama yang sudah kedaluwarsa atau gagal sebelum aturan ini ada, tapi masih "menunggu".
+  const leftover = await pool.query(
+    `UPDATE orders SET fulfillment_status = 'dibatalkan'
+     WHERE status IN ('expired', 'failed') AND fulfillment_status = 'menunggu'`
+  )
+  total = total + leftover.rowCount
+  return total
+}
+
+// Menjalankan expireOldOrders tanpa menggagalkan request kalau ada error.
+// Daftar pesanan tetap dikirim walaupun pembersihan gagal; error-nya cukup dicetak di terminal.
+async function tryExpireOldOrders() {
+  try {
+    return await expireOldOrders()
+  } catch (error) {
+    console.error('Gagal membatalkan pesanan kedaluwarsa:', error)
+    return 0
+  }
+}
+
+// Status pesanan yang boleh dipilih admin, sama dengan CHECK di schema.sql.
+// Tulisannya di layar ada di client/src/utils/order.js (FULFILLMENT_TEXT).
+const FULFILLMENT_STATUSES = ['menunggu', 'diproses', 'dikirim', 'selesai', 'dibatalkan']
+
+// Mengambil daftar pesanan beserta isi dan email pemiliknya, terbaru di atas.
+// whereSql dan params dipakai untuk menyaring, contoh: ('WHERE orders.user_id = $1', [5]).
+// whereSql selalu ditulis di kode ini sendiri, bukan dari input pengunjung, jadi aman dari SQL injection.
+// pageSql opsional untuk membatasi jumlah baris, contoh: 'LIMIT 20 OFFSET 40'. Angkanya juga dari kode sendiri.
+// db opsional: client dari pool.connect(), supaya query ini ikut transaksi yang sedang berjalan.
+async function loadOrders(whereSql, params, pageSql = '', db = pool) {
+  // json_agg menggabungkan semua baris order_items satu pesanan menjadi satu daftar,
+  // supaya tidak perlu satu query lagi untuk setiap pesanan.
+  // Gambar diambil dari menu_items lewat JOIN. Produk yang sudah dihapus admin tetap punya gambar,
+  // karena barisnya hanya ditandai is_active = false.
+  const result = await db.query(
+    `SELECT orders.*, "user".email AS user_email,
+            json_agg(
+              json_build_object(
+                'id', order_items.menu_item_id, 'name', order_items.item_name,
+                'price', order_items.price, 'quantity', order_items.quantity, 'image', menu_items.image
+              ) ORDER BY order_items.id
+            ) AS items
+     FROM orders
+     LEFT JOIN "user" ON "user".id = orders.user_id
+     JOIN order_items ON order_items.order_id = orders.id
+     JOIN menu_items ON menu_items.id = order_items.menu_item_id
+     ${whereSql}
+     GROUP BY orders.id, "user".email
+     ORDER BY orders.created_at DESC, orders.id DESC
+     ${pageSql}`,
+    params
+  )
+  return result.rows
+}
+
+// Penjaga untuk semua alamat /api/admin/...: hanya akun dengan role 'admin' yang boleh lewat.
+// Dicek di server karena pengecekan di AdminPage.jsx bisa dilewati, misalnya memakai curl.
+async function requireAdmin(req, res, next) {
+  try {
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu.' })
+    }
+    // role ikut dibaca Better Auth dari tabel user, dan tidak bisa diubah lewat form (lihat auth.js).
+    if (session.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Halaman ini khusus admin.' })
+    }
+    next()
+  } catch (error) {
+    console.error('Gagal membaca session admin:', error)
+    res.status(500).json({ message: 'Gagal memeriksa akun. Coba lagi.' })
+  }
 }
 
 // GET /api/menu: mengirim semua kategori dan donat untuk halaman toko.
@@ -79,6 +222,7 @@ app.get('/api/menu', async (req, res) => {
               categories.name AS category, menu_items.image
        FROM menu_items
        JOIN categories ON categories.id = menu_items.category_id
+       WHERE menu_items.is_active
        ORDER BY menu_items.sort_order`
     )
 
@@ -163,7 +307,8 @@ app.post('/api/orders', async (req, res) => {
     let subtotal = 0
     for (const cartItem of cartItems) {
       // $1 diisi oleh library pg secara aman, supaya input tidak bisa menjadi perintah SQL (SQL injection).
-      const menuResult = await client.query('SELECT id, name, price FROM menu_items WHERE id = $1', [cartItem.id])
+      // is_active ikut dicek, supaya donat yang sudah dihapus admin tidak bisa dipesan lagi.
+      const menuResult = await client.query('SELECT id, name, price FROM menu_items WHERE id = $1 AND is_active', [cartItem.id])
       const menuItem = menuResult.rows[0]
       if (!menuItem) {
         return res.status(400).json({ message: 'Produk tidak tersedia. Hapus donat yang sudah tidak dijual dari keranjang, lalu coba lagi.' })
@@ -181,7 +326,7 @@ app.post('/api/orders', async (req, res) => {
     let discount = 0
     if (voucherCode) {
       const voucher = VOUCHERS.find((item) => item.code === voucherCode)
-      if (!voucher || subtotal < voucher.minSpend) {
+      if (!voucher || !isVoucherActive(voucher) || subtotal < voucher.minSpend) {
         return res.status(400).json({ message: 'Voucher tidak bisa dipakai untuk pesanan ini.' })
       }
       discount = calculateDiscount(voucher, subtotal, shippingFee)
@@ -237,6 +382,24 @@ app.post('/api/orders', async (req, res) => {
   }
 })
 
+// GET /api/my-orders: semua pesanan milik akun yang sedang login, untuk riwayat di profil.
+// Dibaca dari database, jadi riwayatnya sama di browser mana pun dan ikut berubah saat admin mengganti status.
+app.get('/api/my-orders', async (req, res) => {
+  try {
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu untuk melihat pesanan.' })
+    }
+
+    await tryExpireOldOrders()
+    const orders = await loadOrders('WHERE orders.user_id = $1', [session.user.id])
+    res.json({ orders: orders })
+  } catch (error) {
+    console.error('Gagal mengambil riwayat pesanan:', error)
+    res.status(500).json({ message: 'Gagal memuat pesanan.' })
+  }
+})
+
 // GET /api/orders/:orderCode: mengambil satu pesanan beserta isinya. Hanya untuk pemilik pesanan,
 // karena isinya ada nama, nomor HP, dan alamat pembeli.
 app.get('/api/orders/:orderCode', async (req, res) => {
@@ -285,6 +448,8 @@ app.post('/api/orders/:orderCode/pay', async (req, res) => {
     }
 
     // 2. Ambil pesanan. user_id ikut dicek, jadi pesanan milik orang lain dianggap tidak ada (404).
+    //    Pesanan yang lewat batas waktu dibatalkan dulu, supaya tidak bisa dibuka link bayarnya.
+    await tryExpireOldOrders()
     const orderResult = await pool.query(
       'SELECT * FROM orders WHERE order_code = $1 AND user_id = $2',
       [orderCode, session.user.id]
@@ -298,7 +463,8 @@ app.post('/api/orders/:orderCode/pay', async (req, res) => {
     if (order.payment_method === 'cod') {
       return res.status(400).json({ message: 'Pesanan COD dibayar di tempat.' })
     }
-    if (order.status !== 'pending') {
+    // Pesanan yang sudah dibatalkan (oleh pembeli atau admin) tidak boleh dibayar.
+    if (order.status !== 'pending' || order.fulfillment_status === 'dibatalkan') {
       return res.status(400).json({ message: 'Pesanan ini tidak bisa dibayar lagi.' })
     }
 
@@ -345,7 +511,9 @@ app.post('/api/orders/:orderCode/check-payment', async (req, res) => {
       return res.status(401).json({ message: 'Kamu harus masuk dulu untuk melihat pesanan.' })
     }
 
-    // 2. Ambil pesanan milik user ini.
+    // 2. Ambil pesanan milik user ini. Pesanan yang lewat batas waktu dibatalkan dulu,
+    //    termasuk yang link bayarnya belum pernah dibuka (gateway tidak tahu tentang pesanan itu).
+    await tryExpireOldOrders()
     const orderResult = await pool.query(
       'SELECT * FROM orders WHERE order_code = $1 AND user_id = $2',
       [orderCode, session.user.id]
@@ -386,7 +554,12 @@ app.post('/api/orders/:orderCode/cancel', async (req, res) => {
       return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
     }
 
-    // 3. Tanya gateway dulu, karena pembeli mungkin sudah membayar tapi kabarnya belum sampai ke sini.
+    // 3. Pesanan yang sudah diproses admin tidak bisa dibatalkan sendiri, karena donatnya mungkin sudah dibuat.
+    if (order.fulfillment_status !== 'menunggu') {
+      return res.status(400).json({ message: 'Pesanan ini tidak bisa dibatalkan lagi.' })
+    }
+
+    // Tanya gateway dulu, karena pembeli mungkin sudah membayar tapi kabarnya belum sampai ke sini.
     const status = await updatePaymentStatus(order)
     if (status !== 'pending') {
       return res.status(400).json({ message: 'Pesanan ini tidak bisa dibatalkan lagi.' })
@@ -402,7 +575,12 @@ app.post('/api/orders/:orderCode/cancel', async (req, res) => {
     }
 
     // 5. Simpan pembatalan. Pesanannya tidak dihapus, supaya riwayatnya tetap ada.
-    await pool.query("UPDATE orders SET status = 'cancelled' WHERE id = $1 AND status = 'pending'", [order.id])
+    //    Syarat fulfillment_status = 'menunggu' menjaga supaya pesanan yang baru saja diproses admin tidak ikut batal.
+    await pool.query(
+      `UPDATE orders SET status = 'cancelled', fulfillment_status = 'dibatalkan'
+       WHERE id = $1 AND status = 'pending' AND fulfillment_status = 'menunggu'`,
+      [order.id]
+    )
     res.json({ status: 'cancelled' })
   } catch (error) {
     console.error('Gagal membatalkan pesanan:', error)
@@ -503,6 +681,621 @@ app.post('/api/payments/:paymentId/simulate', async (req, res) => {
     res.status(500).json({ message: 'Pembayaran gagal diproses. Coba lagi.' })
   }
 })
+
+// ---- ALAMAT TERSIMPAN ----
+// Semua alamat di bawah hanya untuk alamat milik akun yang sedang login.
+
+// Batas jumlah alamat per akun, supaya tabel tidak bisa diisi tanpa batas.
+const MAX_ADDRESSES = 10
+const ADDRESS_LABELS = ['Rumah', 'Kantor', 'Kos', 'Lainnya']
+
+// Penjaga untuk semua alamat /api/addresses/...: wajib login.
+// Akun yang login disimpan di req.user, supaya route di bawah tidak perlu membaca session lagi.
+async function requireLogin(req, res, next) {
+  try {
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (!session) {
+      return res.status(401).json({ message: 'Kamu harus masuk dulu.' })
+    }
+    req.user = session.user
+    next()
+  } catch (error) {
+    console.error('Gagal membaca session:', error)
+    res.status(500).json({ message: 'Gagal memeriksa akun. Coba lagi.' })
+  }
+}
+
+// Semua alamat milik satu akun. Alamat utama paling atas.
+// "isDefault" memakai tanda kutip supaya nama kolom hasilnya tetap huruf besar-kecil seperti di frontend.
+async function listAddresses(userId) {
+  const result = await pool.query(
+    `SELECT id, label, recipient, phone, address, is_default AS "isDefault"
+     FROM addresses WHERE user_id = $1 ORDER BY is_default DESC, id`,
+    [userId]
+  )
+  return result.rows
+}
+
+// Mengecek isi form alamat. Hasilnya { address } kalau benar, atau { message } kalau ada yang salah.
+function readAddressInput(body) {
+  const input = body || {}
+  const label = input.label
+  const recipient = String(input.recipient || '').trim()
+  const phone = String(input.phone || '').trim()
+  const address = String(input.address || '').trim()
+
+  if (!ADDRESS_LABELS.includes(label)) {
+    return { message: 'Label alamat tidak valid.' }
+  }
+  if (recipient.length < 2 || recipient.length > 80) {
+    return { message: 'Nama penerima harus 2 sampai 80 karakter.' }
+  }
+  if (!/^[0-9+\- ]{0,20}$/.test(phone)) {
+    return { message: 'Nomor HP hanya boleh berisi angka, maksimal 20 karakter.' }
+  }
+  if (address.length < 10 || address.length > 300) {
+    return { message: 'Alamat harus 10 sampai 300 karakter.' }
+  }
+  return { address: { label, recipient, phone, address, isDefault: input.isDefault === true } }
+}
+
+// Menjalankan beberapa query alamat dalam satu transaksi.
+// Baris akun dikunci dulu (FOR UPDATE), supaya dua request bersamaan dari akun yang sama
+// berjalan bergantian dan aturan "satu alamat utama" tidak bisa dilanggar.
+// work(client) mengembalikan pesan error (teks) kalau ada yang salah, atau tidak mengembalikan apa-apa kalau berhasil.
+async function changeAddresses(userId, work) {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query('SELECT id FROM "user" WHERE id = $1 FOR UPDATE', [userId])
+    const errorMessage = await work(client)
+    if (errorMessage) {
+      await client.query('ROLLBACK')
+      return errorMessage
+    }
+    await client.query('COMMIT')
+    return null
+  } catch (error) {
+    await client.query('ROLLBACK').catch((rollbackError) => console.error('Gagal ROLLBACK:', rollbackError))
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+app.use('/api/addresses', requireLogin)
+
+// true kalau teks berupa id yang bisa ada di database: angka bulat 1 sampai batas kolom INTEGER (2147483647).
+// Angka yang lebih besar membuat PostgreSQL error "out of range", jadi dijawab 404 sebelum sampai ke query.
+function isDatabaseId(text) {
+  return /^\d{1,10}$/.test(text) && Number(text) >= 1 && Number(text) <= 2147483647
+}
+
+// Id alamat di alamat URL harus angka. Tanpa ini, /api/addresses/abc membuat query error (500).
+app.use('/api/addresses/:id', (req, res, next) => {
+  if (!isDatabaseId(req.params.id)) {
+    return res.status(404).json({ message: 'Alamat tidak ditemukan.' })
+  }
+  next()
+})
+
+// GET /api/addresses: semua alamat milik akun ini.
+app.get('/api/addresses', async (req, res) => {
+  try {
+    res.json({ addresses: await listAddresses(req.user.id) })
+  } catch (error) {
+    console.error('Gagal mengambil alamat:', error)
+    res.status(500).json({ message: 'Gagal memuat alamat.' })
+  }
+})
+
+// POST /api/addresses: menambah alamat. Alamat pertama otomatis menjadi alamat utama.
+app.post('/api/addresses', async (req, res) => {
+  const input = readAddressInput(req.body)
+  if (input.message) {
+    return res.status(400).json({ message: input.message })
+  }
+  const address = input.address
+  const userId = req.user.id
+
+  try {
+    const errorMessage = await changeAddresses(userId, async (client) => {
+      const countResult = await client.query('SELECT count(*)::int AS total FROM addresses WHERE user_id = $1', [userId])
+      const total = countResult.rows[0].total
+      if (total >= MAX_ADDRESSES) {
+        return 'Maksimal ' + MAX_ADDRESSES + ' alamat. Hapus alamat lama dulu.'
+      }
+      const makeDefault = address.isDefault || total === 0
+      // Alamat utama lama dilepas dulu, karena hanya boleh ada satu.
+      if (makeDefault) {
+        await client.query('UPDATE addresses SET is_default = false WHERE user_id = $1', [userId])
+      }
+      await client.query(
+        `INSERT INTO addresses (user_id, label, recipient, phone, address, is_default)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [userId, address.label, address.recipient, address.phone, address.address, makeDefault]
+      )
+    })
+    if (errorMessage) {
+      return res.status(400).json({ message: errorMessage })
+    }
+    res.status(201).json({ addresses: await listAddresses(userId) })
+  } catch (error) {
+    console.error('Gagal menambah alamat:', error)
+    res.status(500).json({ message: 'Alamat gagal disimpan. Coba lagi.' })
+  }
+})
+
+// PUT /api/addresses/:id: mengubah alamat. Hanya alamat milik akun ini.
+app.put('/api/addresses/:id', async (req, res) => {
+  const input = readAddressInput(req.body)
+  if (input.message) {
+    return res.status(400).json({ message: input.message })
+  }
+  const address = input.address
+  const userId = req.user.id
+
+  try {
+    const errorMessage = await changeAddresses(userId, async (client) => {
+      // user_id ikut dicek, jadi alamat milik orang lain dianggap tidak ada.
+      const oldResult = await client.query('SELECT is_default FROM addresses WHERE id = $1 AND user_id = $2', [req.params.id, userId])
+      const oldAddress = oldResult.rows[0]
+      if (!oldAddress) {
+        return 'Alamat tidak ditemukan.'
+      }
+      // Alamat utama tetap utama walaupun centangnya dihapus, supaya akun selalu punya satu alamat utama.
+      // Untuk mengganti alamat utama, pilih "Jadikan utama" di alamat lain.
+      const makeDefault = address.isDefault || oldAddress.is_default
+      if (makeDefault) {
+        await client.query('UPDATE addresses SET is_default = false WHERE user_id = $1 AND id <> $2', [userId, req.params.id])
+      }
+      await client.query(
+        `UPDATE addresses SET label = $1, recipient = $2, phone = $3, address = $4, is_default = $5
+         WHERE id = $6 AND user_id = $7`,
+        [address.label, address.recipient, address.phone, address.address, makeDefault, req.params.id, userId]
+      )
+    })
+    if (errorMessage) {
+      return res.status(404).json({ message: errorMessage })
+    }
+    res.json({ addresses: await listAddresses(userId) })
+  } catch (error) {
+    console.error('Gagal mengubah alamat:', error)
+    res.status(500).json({ message: 'Alamat gagal disimpan. Coba lagi.' })
+  }
+})
+
+// POST /api/addresses/:id/default: menjadikan satu alamat sebagai alamat utama.
+app.post('/api/addresses/:id/default', async (req, res) => {
+  const userId = req.user.id
+  try {
+    const errorMessage = await changeAddresses(userId, async (client) => {
+      const found = await client.query('SELECT id FROM addresses WHERE id = $1 AND user_id = $2', [req.params.id, userId])
+      if (found.rowCount === 0) {
+        return 'Alamat tidak ditemukan.'
+      }
+      // Dua query terpisah: alamat utama lama dilepas dulu, baru alamat pilihan dijadikan utama.
+      // Kalau digabung jadi satu UPDATE, PostgreSQL mengecek aturan "satu alamat utama" per baris
+      // dan bisa menolak karena sesaat ada dua alamat utama.
+      await client.query('UPDATE addresses SET is_default = false WHERE user_id = $1', [userId])
+      await client.query('UPDATE addresses SET is_default = true WHERE id = $1 AND user_id = $2', [req.params.id, userId])
+    })
+    if (errorMessage) {
+      return res.status(404).json({ message: errorMessage })
+    }
+    res.json({ addresses: await listAddresses(userId) })
+  } catch (error) {
+    console.error('Gagal mengganti alamat utama:', error)
+    res.status(500).json({ message: 'Alamat utama gagal diganti. Coba lagi.' })
+  }
+})
+
+// DELETE /api/addresses/:id: menghapus alamat. Kalau alamat utama yang dihapus,
+// alamat paling lama yang tersisa menjadi alamat utama.
+app.delete('/api/addresses/:id', async (req, res) => {
+  const userId = req.user.id
+  try {
+    const errorMessage = await changeAddresses(userId, async (client) => {
+      const deleted = await client.query(
+        'DELETE FROM addresses WHERE id = $1 AND user_id = $2 RETURNING is_default',
+        [req.params.id, userId]
+      )
+      if (deleted.rowCount === 0) {
+        return 'Alamat tidak ditemukan.'
+      }
+      if (deleted.rows[0].is_default) {
+        await client.query(
+          `UPDATE addresses SET is_default = true
+           WHERE id = (SELECT id FROM addresses WHERE user_id = $1 ORDER BY id LIMIT 1)`,
+          [userId]
+        )
+      }
+    })
+    if (errorMessage) {
+      return res.status(404).json({ message: errorMessage })
+    }
+    res.json({ addresses: await listAddresses(userId) })
+  } catch (error) {
+    console.error('Gagal menghapus alamat:', error)
+    res.status(500).json({ message: 'Alamat gagal dihapus. Coba lagi.' })
+  }
+})
+
+// ---- KHUSUS ADMIN ----
+// Semua alamat di bawah melewati requireAdmin dulu, jadi pembeli biasa mendapat 403.
+app.use('/api/admin', requireAdmin)
+
+// Mengecek isi form produk dari dashboard admin.
+// Hasilnya { product } kalau benar, atau { message } kalau ada yang salah.
+async function readProductInput(body) {
+  const input = body || {}
+  const name = String(input.name || '').trim()
+  const description = String(input.description || '').trim()
+  const price = input.price
+  const image = String(input.image || '')
+
+  if (name.length < 3) {
+    return { message: 'Nama produk minimal 3 karakter.' }
+  }
+  if (!Number.isInteger(price) || price < 1000 || price > 1000000) {
+    return { message: 'Harga harus angka bulat antara Rp 1.000 dan Rp 1.000.000.' }
+  }
+  // Gambar hanya boleh dari folder /images milik website, supaya admin tidak bisa
+  // memasukkan alamat aneh seperti javascript:... ke tag <img>.
+  if (!/^\/images\/[\w-]+\.(jpg|jpeg|png|webp)$/.test(image)) {
+    return { message: 'Pilih gambar dari daftar yang tersedia.' }
+  }
+
+  // Kategori dikirim berupa nama, lalu dicari id-nya. 'All' hanya tombol filter, bukan kategori sungguhan.
+  const categoryResult = await pool.query("SELECT id FROM categories WHERE name = $1 AND name <> 'All'", [input.category])
+  const category = categoryResult.rows[0]
+  if (!category) {
+    return { message: 'Kategori tidak valid.' }
+  }
+
+  return { product: { name, description, price, image, categoryId: category.id } }
+}
+
+// Jumlah pesanan per halaman di tab Pesanan.
+const ADMIN_PAGE_SIZE = 20
+
+// Syarat SQL untuk pesanan yang uangnya sudah diterima: online yang lunas, atau COD yang selesai.
+// Pesanan yang dibatalkan admin tidak dihitung walaupun lunas, karena uangnya dikembalikan.
+const EARNED_ORDER_SQL = `orders.fulfillment_status <> 'dibatalkan' AND (
+  (orders.payment_method = 'cod' AND orders.fulfillment_status = 'selesai')
+  OR (orders.payment_method <> 'cod' AND orders.status = 'paid'))`
+
+// Syarat SQL untuk pesanan yang menunggu tindakan admin: COD baru, atau pesanan online yang sudah lunas.
+// Pesanan online yang belum dibayar tidak dihitung, karena admin belum boleh memprosesnya.
+const NEEDS_ACTION_SQL = `orders.fulfillment_status = 'menunggu' AND (
+  orders.payment_method = 'cod' OR orders.status = 'paid')`
+
+// Filter tambahan di tab Pesanan selain kode status: pesanan yang bisa langsung diproses admin.
+const NEEDS_ACTION_FILTER = 'perlu-diproses'
+
+// Mengubah teks pencarian menjadi pola ILIKE. \, % dan _ diberi garis miring terbalik di depannya,
+// supaya dicari sebagai huruf biasa, bukan sebagai wildcard.
+function toSearchPattern(text) {
+  return '%' + text.replace(/[\\%_]/g, (char) => '\\' + char) + '%'
+}
+
+// Nomor HP di database dalam bentuk yang sama dengan normalizePhone: hanya angka, awalan 62 menjadi 0.
+// Bentuk ini harus sama persis dengan index orders_search_phone di add-indexes.sql, supaya index-nya terpakai.
+const normalPhoneSql = "regexp_replace(regexp_replace(orders.customer_phone, '[^0-9]', '', 'g'), '^62', '0')"
+
+// Mengubah teks pencarian yang berbentuk nomor HP, contoh '+62 812-345', menjadi '0812345'.
+// Hasilnya '' kalau teks itu bukan nomor HP (ada huruf) atau angkanya kurang dari 3.
+function normalizePhone(text) {
+  if (!/^[0-9+\-\s()]+$/.test(text)) return ''
+  const digits = text.replace(/[^0-9]/g, '').replace(/^62/, '0')
+  return digits.length >= 3 ? digits : ''
+}
+
+// GET /api/admin/orders?status=menunggu&q=budi&page=2: satu halaman pesanan untuk tab Pesanan.
+// status boleh kosong (semua pesanan), salah satu kode status, atau 'perlu-diproses'.
+// q (opsional) mencari di nomor pesanan, nama pembeli, nomor HP, dan email akun.
+// Jawabannya juga berisi jumlah pesanan per status untuk tombol filter, sesuai pencarian q.
+app.get('/api/admin/orders', async (req, res) => {
+  const status = typeof req.query.status === 'string' ? req.query.status : ''
+  if (status !== '' && status !== NEEDS_ACTION_FILTER && !FULFILLMENT_STATUSES.includes(status)) {
+    return res.status(400).json({ message: 'Status tidak valid.' })
+  }
+  const search = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : ''
+  // Halaman yang bukan angka bulat positif dianggap halaman 1.
+  const page = /^[1-9]\d{0,5}$/.test(String(req.query.page || '')) ? Number(req.query.page) : 1
+
+  // Syarat pencarian dipakai bersama oleh daftar pesanan dan jumlah per status.
+  const searchParams = []
+  let searchSql = 'TRUE'
+  if (search !== '') {
+    searchParams.push(toSearchPattern(search))
+    searchSql = `(orders.order_code ILIKE $1 OR orders.customer_name ILIKE $1
+                  OR orders.customer_phone ILIKE $1 OR "user".email ILIKE $1)`
+    // Nomor HP juga dicari dalam bentuk angka saja, jadi '0812', '+62812', dan '0812-' saling cocok.
+    const phone = normalizePhone(search)
+    if (phone !== '') {
+      searchParams.push('%' + phone + '%')
+      searchSql = `(${searchSql.slice(1, -1)} OR ${normalPhoneSql} LIKE $2)`
+    }
+  }
+
+  let statusSql = 'TRUE'
+  const listParams = [...searchParams]
+  if (status === NEEDS_ACTION_FILTER) {
+    statusSql = NEEDS_ACTION_SQL
+  } else if (status !== '') {
+    listParams.push(status)
+    statusSql = `orders.fulfillment_status = $${listParams.length}`
+  }
+
+  try {
+    await tryExpireOldOrders()
+  } catch (error) {
+    // tryExpireOldOrders sudah menangkap error-nya sendiri. Ini hanya jaga-jaga.
+    console.error('Gagal membersihkan pesanan kedaluwarsa:', error)
+  }
+
+  // Daftar dan jumlah dibaca dalam satu transaksi REPEATABLE READ, jadi keduanya melihat data yang sama
+  // walaupun ada pesanan baru masuk di antara dua query.
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+
+    const offset = (page - 1) * ADMIN_PAGE_SIZE
+    const orders = await loadOrders(
+      `WHERE ${searchSql} AND ${statusSql}`, listParams, `LIMIT ${ADMIN_PAGE_SIZE} OFFSET ${offset}`, client
+    )
+
+    // Jumlah per status, untuk angka di tombol filter dan untuk menghitung jumlah halaman.
+    const countResult = await client.query(
+      `SELECT orders.fulfillment_status, count(*)::int AS total,
+              (count(*) FILTER (WHERE ${NEEDS_ACTION_SQL}))::int AS needs_action
+       FROM orders LEFT JOIN "user" ON "user".id = orders.user_id
+       WHERE ${searchSql}
+       GROUP BY orders.fulfillment_status`,
+      searchParams
+    )
+    await client.query('COMMIT')
+
+    const counts = { semua: 0, [NEEDS_ACTION_FILTER]: 0 }
+    for (const code of FULFILLMENT_STATUSES) {
+      counts[code] = 0
+    }
+    for (const row of countResult.rows) {
+      counts[row.fulfillment_status] = row.total
+      counts.semua = counts.semua + row.total
+      counts[NEEDS_ACTION_FILTER] = counts[NEEDS_ACTION_FILTER] + row.needs_action
+    }
+
+    const total = status === '' ? counts.semua : counts[status]
+    res.json({
+      orders: orders,
+      page: page,
+      pageSize: ADMIN_PAGE_SIZE,
+      totalPages: Math.max(1, Math.ceil(total / ADMIN_PAGE_SIZE)),
+      counts: counts,
+    })
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    console.error('Gagal mengambil pesanan admin:', error)
+    res.status(500).json({ message: 'Gagal memuat pesanan.' })
+  } finally {
+    client.release()
+  }
+})
+
+// Syarat SQL: pesanan dibuat sejak pukul 00.00 WIB, (days - 1) hari kalender yang lalu.
+// days = 1 berarti hari ini saja, days = 7 berarti hari ini ditambah 6 hari sebelumnya.
+function sinceJakartaDaysSql(days) {
+  return `orders.created_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta')
+    - interval '${days - 1} days') AT TIME ZONE 'Asia/Jakarta'`
+}
+
+// Rentang waktu tab Ringkasan, dihitung per hari kalender dengan jam Jakarta.
+// Isinya potongan SQL yang ditulis di kode ini sendiri, jadi aman dipakai langsung di query.
+const SUMMARY_RANGES = {
+  'hari-ini': sinceJakartaDaysSql(1),
+  '7-hari': sinceJakartaDaysSql(7),
+  '30-hari': sinceJakartaDaysSql(30),
+  semua: 'TRUE',
+}
+
+// GET /api/admin/summary?range=7-hari: angka untuk tab Ringkasan, dihitung di database
+// supaya browser tidak perlu mengambil semua pesanan.
+// range mengatur pendapatan, total pesanan, dan donat terlaris. "Perlu diproses" dan pesanan terbaru
+// tidak ikut rentang waktu, karena pesanan lama yang belum diproses tetap harus terlihat.
+app.get('/api/admin/summary', async (req, res) => {
+  const range = typeof req.query.range === 'string' && req.query.range !== '' ? req.query.range : 'semua'
+  if (!Object.hasOwn(SUMMARY_RANGES, range)) {
+    return res.status(400).json({ message: 'Rentang waktu tidak valid.' })
+  }
+  const rangeSql = SUMMARY_RANGES[range]
+
+  try {
+    await tryExpireOldOrders()
+
+    const totalsResult = await pool.query(
+      `SELECT
+         (count(*) FILTER (WHERE ${rangeSql}))::int AS total_orders,
+         -- bigint, karena int berhenti di sekitar Rp 2,1 miliar.
+         COALESCE(sum(orders.total) FILTER (WHERE ${rangeSql} AND ${EARNED_ORDER_SQL}), 0)::bigint AS revenue,
+         (count(*) FILTER (WHERE ${NEEDS_ACTION_SQL}))::int AS needs_action
+       FROM orders`
+    )
+
+    // Donat terlaris dari pesanan yang sama dengan pendapatan. Dikelompokkan per produk (menu_item_id),
+    // jadi produk yang namanya diganti tetap satu baris, dengan nama terbarunya.
+    const bestResult = await pool.query(
+      `SELECT menu_items.name AS name, sum(order_items.quantity)::int AS quantity
+       FROM order_items
+       JOIN orders ON orders.id = order_items.order_id
+       JOIN menu_items ON menu_items.id = order_items.menu_item_id
+       WHERE ${rangeSql} AND ${EARNED_ORDER_SQL}
+       GROUP BY menu_items.id, menu_items.name
+       ORDER BY quantity DESC, name
+       LIMIT 5`
+    )
+
+    const latest = await loadOrders('', [], 'LIMIT 5')
+    const totals = totalsResult.rows[0]
+    res.json({
+      range: range,
+      // Library pg mengirim bigint sebagai teks, supaya angka sangat besar tidak berubah. Rupiah aman diubah ke Number.
+      revenue: Number(totals.revenue),
+      totalOrders: totals.total_orders,
+      needsAction: totals.needs_action,
+      bestSellers: bestResult.rows,
+      latestOrders: latest,
+    })
+  } catch (error) {
+    console.error('Gagal mengambil ringkasan admin:', error)
+    res.status(500).json({ message: 'Gagal memuat ringkasan.' })
+  }
+})
+
+// PATCH /api/admin/orders/:orderCode/status: admin mengganti status pesanan.
+app.patch('/api/admin/orders/:orderCode/status', async (req, res) => {
+  const body = req.body || {}
+  const newStatus = body.status
+  if (!FULFILLMENT_STATUSES.includes(newStatus)) {
+    return res.status(400).json({ message: 'Status tidak valid.' })
+  }
+
+  try {
+    const orderResult = await pool.query('SELECT * FROM orders WHERE order_code = $1', [req.params.orderCode])
+    const order = orderResult.rows[0]
+    if (!order) {
+      return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
+    }
+
+    // Pesanan batal tidak bisa dihidupkan lagi, karena link bayarnya sudah dimatikan.
+    if (order.fulfillment_status === 'dibatalkan') {
+      return res.status(400).json({ message: 'Pesanan yang sudah dibatalkan tidak bisa diubah lagi.' })
+    }
+
+    if (newStatus === 'dibatalkan') {
+      // Cek pembayaran dulu, karena pembeli mungkin sudah membayar tapi kabarnya belum sampai.
+      const paymentStatus = await updatePaymentStatus(order)
+      // Link bayar dimatikan dulu, supaya pesanan yang dibatalkan admin tidak bisa dibayar lagi.
+      // Hasilnya false kalau pembeli membayar tepat di saat yang sama.
+      if (paymentStatus === 'pending' && order.payment_id) {
+        const isCancelled = await cancelPayment(order.payment_id)
+        if (!isCancelled) {
+          return res.status(400).json({ message: 'Pembeli baru saja membayar. Muat ulang halaman, lalu coba lagi.' })
+        }
+      }
+      // Status pembayaran ikut menjadi 'cancelled' hanya kalau belum dibayar.
+      // Pesanan yang sudah lunas tetap 'paid', dan uangnya dikembalikan toko secara manual.
+      await pool.query(
+        `UPDATE orders
+         SET fulfillment_status = 'dibatalkan',
+             status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END
+         WHERE id = $1 AND fulfillment_status <> 'dibatalkan'`,
+        [order.id]
+      )
+    } else {
+      // Pesanan online baru boleh diproses setelah lunas, supaya donat tidak dibuat atau dikirim
+      // untuk pesanan yang belum dibayar. COD dibayar di tempat, jadi boleh langsung diproses.
+      // 'menunggu' tetap boleh, supaya admin bisa membatalkan langkah yang salah klik.
+      if (newStatus !== 'menunggu' && order.payment_method !== 'cod') {
+        const paymentStatus = await updatePaymentStatus(order)
+        if (paymentStatus !== 'paid') {
+          return res.status(400).json({ message: 'Pesanan online ini belum lunas, jadi belum bisa diproses.' })
+        }
+      }
+      // Syarat <> 'dibatalkan' menjaga pesanan yang baru saja dibatalkan pembeli tidak hidup lagi.
+      await pool.query(
+        "UPDATE orders SET fulfillment_status = $1 WHERE id = $2 AND fulfillment_status <> 'dibatalkan'",
+        [newStatus, order.id]
+      )
+    }
+
+    // Dikirim balik dari database, supaya layar admin memakai status yang benar-benar tersimpan.
+    const orders = await loadOrders('WHERE orders.id = $1', [order.id])
+    res.json({ order: orders[0] })
+  } catch (error) {
+    console.error('Gagal mengubah status pesanan:', error)
+    res.status(500).json({ message: 'Status gagal diubah. Coba lagi.' })
+  }
+})
+
+// Id produk di alamat harus angka. Tanpa ini, alamat seperti /api/admin/menu/abc membuat query error (500).
+app.use('/api/admin/menu/:id', (req, res, next) => {
+  if (!isDatabaseId(req.params.id)) {
+    return res.status(404).json({ message: 'Produk tidak ditemukan.' })
+  }
+  next()
+})
+
+// POST /api/admin/menu: menambah donat baru. Langsung tampil di toko dan bisa dipesan.
+app.post('/api/admin/menu', async (req, res) => {
+  try {
+    const input = await readProductInput(req.body)
+    if (input.message) {
+      return res.status(400).json({ message: input.message })
+    }
+    const product = input.product
+
+    // Produk baru ditaruh paling bawah di halaman menu.
+    const result = await pool.query(
+      `INSERT INTO menu_items (name, description, price, category_id, image, sort_order)
+       VALUES ($1, $2, $3, $4, $5, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM menu_items))
+       RETURNING id`,
+      [product.name, product.description, product.price, product.categoryId, product.image]
+    )
+    res.status(201).json({ id: result.rows[0].id })
+  } catch (error) {
+    console.error('Gagal menambah produk:', error)
+    res.status(500).json({ message: 'Produk gagal disimpan. Coba lagi.' })
+  }
+})
+
+// PUT /api/admin/menu/:id: mengubah donat. Pesanan lama tidak ikut berubah,
+// karena nama dan harganya sudah disalin ke order_items.
+app.put('/api/admin/menu/:id', async (req, res) => {
+  try {
+    const input = await readProductInput(req.body)
+    if (input.message) {
+      return res.status(400).json({ message: input.message })
+    }
+    const product = input.product
+
+    const result = await pool.query(
+      `UPDATE menu_items SET name = $1, description = $2, price = $3, category_id = $4, image = $5
+       WHERE id = $6 AND is_active`,
+      [product.name, product.description, product.price, product.categoryId, product.image, req.params.id]
+    )
+    if (result.rowCount === 0) {
+      return res.status(404).json({ message: 'Produk tidak ditemukan.' })
+    }
+    res.json({ message: 'Produk diperbarui.' })
+  } catch (error) {
+    console.error('Gagal mengubah produk:', error)
+    res.status(500).json({ message: 'Produk gagal disimpan. Coba lagi.' })
+  }
+})
+
+// DELETE /api/admin/menu/:id: menghapus donat dari toko.
+// Barisnya tidak dihapus sungguhan, hanya ditandai is_active = false, karena pesanan lama masih menunjuk ke sana.
+app.delete('/api/admin/menu/:id', async (req, res) => {
+  try {
+    const result = await pool.query(
+      'UPDATE menu_items SET is_active = false WHERE id = $1 AND is_active',
+      [req.params.id]
+    )
+    if (result.rowCount === 0) {
+      return res.status(404).json({ message: 'Produk tidak ditemukan.' })
+    }
+    res.json({ message: 'Produk dihapus.' })
+  } catch (error) {
+    console.error('Gagal menghapus produk:', error)
+    res.status(500).json({ message: 'Produk gagal dihapus. Coba lagi.' })
+  }
+})
+
+// Pembersihan pertama saat server menyala, lalu setiap 10 menit.
+tryExpireOldOrders()
+setInterval(tryExpireOldOrders, 10 * 60 * 1000)
 
 app.listen(PORT, () => {
   console.log('Server jalan di http://localhost:' + PORT)

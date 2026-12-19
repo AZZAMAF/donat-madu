@@ -32,6 +32,7 @@ Buka `server/.env`, lalu isi semuanya:
 |---|---|
 | `DATABASE_URL` | `postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev` |
 | `PORT` | `3001` |
+| `CLIENT_URL` | Alamat website, tanpa garis miring di akhir. Biarkan `http://localhost:5173` kalau dijalankan di laptop |
 | `BETTER_AUTH_SECRET` | Teks acak untuk menandatangani cookie login. Buat dengan `openssl rand -base64 32` |
 | `BETTER_AUTH_URL` | `http://localhost:3001` |
 | `ADMIN_EMAIL` | Email akun admin |
@@ -49,6 +50,7 @@ Urutannya tidak boleh ditukar, karena tabel `orders` terhubung ke tabel `user` y
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f auth-schema.sql
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f schema.sql
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f seed.sql
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-indexes.sql
 node seed-admin.js
 ```
 
@@ -65,6 +67,24 @@ psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -c 'A
 
 ```bash
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-payment.sql
+```
+
+**Database lama yang dibuat sebelum dashboard admin tersambung ke database** cukup menjalankan `add-admin.sql` sekali. File ini menambah kolom `orders.fulfillment_status` dan `menu_items.is_active`. Pesanan lama menjadi "Menunggu Konfirmasi", kecuali yang sudah dibatalkan.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-admin.sql
+```
+
+**Database lama yang dibuat sebelum alamat disimpan di database** cukup menjalankan `add-addresses.sql` sekali. Alamat lama yang dulu tersimpan di browser tidak ikut pindah, jadi perlu disimpan ulang dari halaman profil.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-addresses.sql
+```
+
+**Semua database** sebaiknya menjalankan `add-indexes.sql`, supaya daftar pesanan tetap cepat saat pesanannya sudah banyak. File ini aman dijalankan berkali-kali.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-indexes.sql
 ```
 
 ### 4. Jalankan server dan client
@@ -102,6 +122,31 @@ Ulangi langkah 3 dengan nama database `donat_madu_test`. Untuk `seed-admin.js` d
 DATABASE_URL="postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_test" node seed-admin.js
 DATABASE_URL="postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_test" npm run dev
 ```
+
+### Tes otomatis
+
+Tes menjalankan server sungguhan di port 3099 dengan database `donat_madu_test`, lalu mengecek aturan admin, produk, status pesanan, pembayaran, alamat, data diri, dan voucher. Database tes harus sudah dibuat dan diisi (langkah di atas).
+
+```bash
+cd server
+npm test
+```
+
+Cara yang lebih singkat: `scripts/cek.sh` dari folder project. Script ini hanya menampilkan ringkasan dan tes yang gagal, lalu menyimpan log lengkap di `/tmp/madu-donut-cek/`.
+
+```bash
+scripts/cek.sh                # semua tes + build client
+scripts/cek.sh kedaluwarsa    # satu fitur saja (nama file di server/test tanpa .test.js)
+scripts/cek.sh --list         # daftar nama tes
+```
+
+`ui-admin` menguji dashboard admin di browser sungguhan. Tes ini menyalakan Vite di port 5199 dan butuh Google Chrome atau Chromium (atur `CHROME_PATH` kalau lokasinya berbeda). Kalau browser tidak ditemukan, tes ini dilewati.
+
+**Pencarian pesanan lebih cepat dengan `pg_trgm`.** `add-indexes.sql` membuat index pencarian kalau extension `pg_trgm` tersedia (paket `postgresql-contrib`, contohnya `sudo dnf install postgresql-contrib`). Tanpa paket itu, file tetap berjalan dan pencarian tetap bekerja, hanya lebih lambat saat pesanan sudah puluhan ribu.
+
+Nama database diambil dari `DATABASE_URL` di `.env`, dengan nama database diganti menjadi `donat_madu_test`. Kalau alamatnya berbeda, isi `TEST_DATABASE_URL`. Tes menolak jalan kalau nama databasenya tidak berakhiran `_test`, karena tes membuat dan menghapus data. Yang dihapus hanya data buatan tes sendiri.
+
+Kalau server tidak berjalan di `http://localhost:3001`, salin `client/.env.example` menjadi `client/.env` lalu isi `VITE_API_URL`.
 
 ## Alur login
 
@@ -191,9 +236,9 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 |---|---|---|
 | `pending` | Menunggu Pembayaran (COD: Menunggu Konfirmasi) | Belum dibayar |
 | `paid` | Lunas | Sudah dibayar |
-| `failed` | Gagal | Pembayaran gagal, tidak bisa diulang |
-| `expired` | Kedaluwarsa | Lewat 24 jam, tidak bisa dibayar lagi |
-| `cancelled` | Dibatalkan | Dibatalkan pembeli sebelum dibayar, link bayarnya ikut mati |
+| `failed` | Gagal | Pembayaran gagal, tidak bisa diulang. Pesanan otomatis dibatalkan |
+| `expired` | Kedaluwarsa | Tidak dibayar dalam 24 jam sejak pesanan dibuat. Pesanan otomatis dibatalkan |
+| `cancelled` | Dibatalkan | Dibatalkan pembeli atau admin sebelum dibayar, link bayarnya ikut mati |
 
 - **Kenapa status dicek ulang setelah callback?** Isi callback bisa dipalsukan. Yang dipercaya hanya jawaban gateway saat server bertanya sendiri.
 - **Kenapa membuka halaman sukses tidak membuat pesanan lunas?** Siapa pun bisa mengetik alamatnya. Statusnya selalu dibaca dari server.
@@ -215,10 +260,11 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | `session` | Login yang sedang berlaku: token, pemilik, dan kapan berakhir. Dihapus saat logout |
 | `verification` | Dibuat otomatis oleh Better Auth, tidak dipakai |
 | `categories` | Kategori menu |
-| `menu_items` | 18 donat yang dijual |
-| `orders` | Satu baris per checkout. `user_id` berisi id pembeli (NULL untuk pesanan sebelum ada login), `status` awalnya `pending`. Kolom `payment_id`, `payment_url`, `payment_type`, dan `paid_at` berisi data pembayaran (NULL untuk COD) |
+| `menu_items` | Donat yang dijual (18 dari `seed.sql`). Produk yang dihapus admin tidak ikut terhapus, hanya `is_active` menjadi `false`, karena pesanan lama masih menunjuk ke sana |
+| `orders` | Satu baris per checkout. `user_id` berisi id pembeli (NULL untuk pesanan sebelum ada login), `status` awalnya `pending`. Kolom `payment_id`, `payment_url`, `payment_type`, dan `paid_at` berisi data pembayaran (NULL untuk COD). `fulfillment_status` adalah status yang diatur admin: `menunggu`, `diproses`, `dikirim`, `selesai`, atau `dibatalkan` |
 | `order_items` | Donat di dalam tiap pesanan |
-| `fake_payments` | Data milik payment gateway simulasi: jumlah, status, dan batas waktu 24 jam |
+| `addresses` | Alamat tersimpan, maksimal 10 per akun. Database menolak kalau satu akun punya dua alamat utama |
+| `fake_payments` | Data milik payment gateway simulasi: jumlah, status, dan batas waktu bayar (24 jam sejak pesanan dibuat) |
 
 ## Endpoint
 
@@ -229,14 +275,29 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | GET | `/api/orders/:orderCode` | Satu pesanan beserta isinya. Hanya pemiliknya: 401 kalau belum login, 404 kalau milik orang lain |
 | POST | `/api/orders/:orderCode/pay` | Membuat halaman pembayaran. Hanya pemiliknya, bukan untuk COD |
 | POST | `/api/orders/:orderCode/check-payment` | Mengecek status pembayaran ke gateway. Hanya pemiliknya |
-| POST | `/api/orders/:orderCode/cancel` | Membatalkan pesanan yang belum dibayar. Hanya pemiliknya |
+| GET | `/api/my-orders` | Semua pesanan milik akun yang sedang login, untuk riwayat di profil |
+| POST | `/api/orders/:orderCode/cancel` | Membatalkan pesanan yang belum dibayar dan belum diproses admin. Hanya pemiliknya |
 | POST | `/api/payments/callback` | Kabar dari gateway. Wajib membawa token rahasia |
 | GET | `/api/payments/:paymentId` | Khusus simulasi: data halaman bayar. Hanya pemilik pesanan |
 | POST | `/api/payments/:paymentId/simulate` | Khusus simulasi: tombol bayar dan gagal. Hanya pemilik pesanan |
+| GET | `/api/addresses` | Alamat tersimpan milik akun yang sedang login |
+| POST | `/api/addresses` | Menambah alamat. Alamat pertama otomatis menjadi alamat utama |
+| PUT | `/api/addresses/:id` | Mengubah alamat. Hanya pemiliknya |
+| DELETE | `/api/addresses/:id` | Menghapus alamat. Kalau alamat utama yang dihapus, alamat paling lama menjadi penggantinya |
+| POST | `/api/addresses/:id/default` | Menjadikan satu alamat sebagai alamat utama |
+| GET | `/api/admin/orders?status=&q=&page=` | Khusus admin: 20 pesanan per halaman, terbaru di atas. `status` (opsional) berupa `menunggu`, `diproses`, `dikirim`, `selesai`, `dibatalkan`, atau `perlu-diproses` (COD baru dan pesanan online yang sudah lunas). `q` (opsional) mencari nomor pesanan, nama pembeli, nomor HP, dan email akun. Nomor HP cocok walaupun ditulis beda, contohnya `0812...`, `+62 812...`, atau pakai tanda hubung. Jawabannya juga berisi jumlah halaman dan jumlah pesanan per status sesuai pencarian |
+| GET | `/api/admin/summary?range=` | Khusus admin: pendapatan, total pesanan, dan 5 donat terlaris dalam rentang `hari-ini`, `7-hari`, `30-hari`, atau `semua` (bawaan). Rentang dihitung per hari kalender mulai pukul 00.00 WIB, jadi `7-hari` artinya hari ini ditambah 6 hari sebelumnya. Ditambah jumlah pesanan yang perlu diproses dan 5 pesanan terbaru, yang tidak ikut rentang waktu. Donat terlaris dihitung per produk, jadi produk yang diganti namanya tetap satu baris |
+| PATCH | `/api/admin/orders/:orderCode/status` | Khusus admin: mengganti status pesanan. Membatalkan pesanan yang belum dibayar ikut mematikan link bayarnya |
+| POST | `/api/admin/menu` | Khusus admin: menambah donat |
+| PUT | `/api/admin/menu/:id` | Khusus admin: mengubah donat |
+| DELETE | `/api/admin/menu/:id` | Khusus admin: menyembunyikan donat dari toko |
 | POST | `/api/auth/sign-up/email` | Daftar |
 | POST | `/api/auth/sign-in/email` | Masuk |
 | POST | `/api/auth/sign-out` | Keluar |
 | GET | `/api/auth/get-session` | Data akun yang sedang login |
+| POST | `/api/auth/update-user` | Mengubah nama dan nomor HP dari halaman Data Diri. Email dan role tidak bisa diubah. Isinya dicek di `databaseHooks` di `auth.js` |
+
+Alamat `/api/admin/...` menjawab 401 kalau belum login dan 403 kalau akunnya bukan admin. Role dicek di server, bukan hanya di halaman admin.
 
 Alamat `/api/auth/...` disediakan Better Auth. Library ini juga punya alamat bawaan lain, misalnya ganti password, yang tidak dipakai website ini.
 
@@ -250,18 +311,19 @@ Alamat `/api/auth/...` disediakan Better Auth. Library ini juga punya alamat baw
 
 ## Batasan yang perlu diketahui
 
-Login sudah asli, tapi isi dashboard admin masih **simulasi** di `localStorage`, belum tersambung ke database.
+Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersimpan di database. Yang masih di `localStorage` hanya keranjang, wishlist, dan voucher yang dipilih.
 
-- **Edit, tambah, dan hapus produk di admin hanya berlaku di browser itu.** Checkout tetap memakai harga dari database, dan produk buatan admin ditolak dengan pesan "Produk tidak tersedia".
-- **Sebelum demo checkout, buka Admin > Produk, lalu klik "Reset data awal"** supaya menu yang tampil berasal dari database. Kosongkan juga keranjang yang berisi produk editan admin.
-- Alamat tersimpan dan perubahan data diri hanya ada di browser itu. Tabel `user` tidak ikut berubah.
-- Riwayat pesanan di profil hanya menampilkan pesanan yang dibuat di browser yang sama.
 - Belum ada lupa password, verifikasi email, dan login Google. Tombol Google hanya menampilkan pesan.
 - Pembayaran hanya simulasi.
-- Pembatalan oleh pembeli tersimpan di database. Ubah status dan pembatalan oleh admin hanya berubah di layar, jadi pesanan yang dibatalkan admin masih bisa dibayar lewat link bayarnya.
+- Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya harus dikembalikan toko secara manual.
+- Pesanan yang sudah dibatalkan tidak bisa diubah ke status lain lagi.
 - Pesanan yang dibuat sebelum ada login tidak punya pemilik di database, jadi tidak bisa dibatalkan atau dibayar.
-- Admin hanya melihat pesanan yang dibuat di browser yang sama.
-- Aturan voucher ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya.
+- Aturan voucher dan ongkir ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya. `npm test` gagal kalau keduanya berbeda.
+- Voucher hanya berlaku sampai tanggal `validUntil` (jam Jakarta), dicek di client dan server. Semua voucher sekarang berakhir 31 Desember 2026. Perpanjang tanggalnya di kedua file kalau promo masih jalan.
+- Pesanan online yang tidak dibayar dalam 24 jam sejak dibuat, atau yang pembayarannya gagal, otomatis dibatalkan. Batasnya diatur di `PAYMENT_DEADLINE_HOURS` (`server/config.js`). Pengecekannya berjalan saat server menyala, setiap 10 menit, dan saat daftar pesanan atau halaman bayar dibuka. Pesanan COD tidak ikut dibatalkan.
+- Pesanan online baru bisa diubah ke Diproses, Dikirim, atau Selesai setelah lunas. COD bisa langsung diproses.
+- "Pendapatan" di dashboard hanya menghitung pesanan online yang lunas dan COD yang sudah Selesai.
+- Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Dua angka terakhir bisa diubah lewat `ORDER_RATE_LIMIT` dan `WRITE_RATE_LIMIT` di `.env` (tes otomatis menaikkannya). Hitungannya disimpan di memori server, jadi ulang dari nol saat server di-restart.
 
 ## Halaman
 

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Icon from '../components/Icon'
 import PasswordInput from '../components/PasswordInput'
@@ -7,7 +7,7 @@ import Toast from '../components/Toast'
 import { useShop } from '../context/ShopContext'
 import { BRAND } from '../data/content'
 import { categoryLabel, formatRupiah, formatTanggal } from '../utils/format'
-import { ORDER_STATUSES } from '../utils/order'
+import { getFulfillmentCode, ORDER_STATUSES, PAYMENT_STATUS_TEXT } from '../utils/order'
 
 const inputClass =
   'w-full rounded-[10px] border border-neutral-dark/20 bg-white px-3 py-2.5 text-sm text-neutral-dark outline-none transition focus:border-secondary'
@@ -19,14 +19,31 @@ const TABS = [
 ]
 
 // Dashboard admin punya route sendiri (/admin) dan tampilan terpisah dari toko.
-// Login dan role admin berasal dari server, tapi isi dashboard masih simulasi di localStorage.
-// Kalau nanti dashboard mengubah database, role wajib dicek lagi di server.
+// Produk dan pesanan dibaca dan diubah lewat server (/api/admin/...), yang mengecek role admin sendiri.
+// Pengecekan role di halaman ini hanya untuk tampilan, karena bisa dilewati.
 export default function AdminPage() {
   const { user, logout } = useShop()
   // Tab admin yang sedang dibuka.
   const [tab, setTab] = useState('ringkasan')
+  // Filter awal tab Pesanan. Diisi 'perlu-diproses' saat kartu "Perlu diproses" di Ringkasan diklik.
+  const [orderFilter, setOrderFilter] = useState('')
 
-  if (user?.role !== 'admin') return <AdminLogin />
+  // Membuka tab lewat tombol tab: tab Pesanan selalu mulai dari filter Semua.
+  const openTab = (id) => {
+    setOrderFilter('')
+    setTab(id)
+  }
+
+  // Membuka tab Pesanan dengan filter tertentu, dipakai oleh tombol di Ringkasan.
+  const openOrders = (filter) => {
+    setOrderFilter(filter)
+    setTab('pesanan')
+  }
+  // Angka yang dinaikkan tombol "Muat ulang". Ringkasan dan daftar pesanan mengambil data lagi setiap kali angka ini berubah.
+  const [reloadKey, setReloadKey] = useState(0)
+  const isAdmin = user?.role === 'admin'
+
+  if (!isAdmin) return <AdminLogin />
 
   return (
     <div className="min-h-screen bg-bg-cream">
@@ -46,20 +63,28 @@ export default function AdminPage() {
       </header>
 
       <div className="mx-auto max-w-[1280px] px-5 py-8 sm:px-8">
-        <h1 className="mb-1 font-headline text-4xl text-neutral-dark">Dashboard</h1>
-        <p className="mb-6 text-neutral-dark/60">Kelola produk dan pesanan Madu Donut.</p>
+        <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="mb-1 font-headline text-4xl text-neutral-dark">Dashboard</h1>
+            <p className="text-neutral-dark/60">Kelola produk dan pesanan Madu Donut.</p>
+          </div>
+          {/* Pesanan baru dari pembeli tidak muncul sendiri, jadi admin bisa mengambil ulang lewat tombol ini. */}
+          <button type="button" onClick={() => setReloadKey((key) => key + 1)} className="h-11 shrink-0 whitespace-nowrap rounded-full border border-neutral-dark/25 bg-white px-4 py-2.5 text-sm font-semibold text-neutral-dark hover:bg-white/70">
+            Muat ulang pesanan
+          </button>
+        </div>
 
         <nav className="mb-8 flex gap-2 overflow-x-auto pb-1" role="tablist">
           {TABS.map((t) => (
-            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} className={`inline-flex shrink-0 items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition ${tab === t.id ? 'bg-neutral-dark text-white' : 'bg-white text-neutral-dark hover:bg-white/70'}`}>
+            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => openTab(t.id)} className={`inline-flex shrink-0 items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition ${tab === t.id ? 'bg-neutral-dark text-white' : 'bg-white text-neutral-dark hover:bg-white/70'}`}>
               <Icon name={t.icon} className="size-4" /> {t.label}
             </button>
           ))}
         </nav>
 
-        {tab === 'ringkasan' && <Overview onGoTo={setTab} />}
+        {tab === 'ringkasan' && <Overview onOpenOrders={openOrders} reloadKey={reloadKey} />}
         {tab === 'produk' && <ProductManager />}
-        {tab === 'pesanan' && <OrderManager />}
+        {tab === 'pesanan' && <OrderManager initialFilter={orderFilter} reloadKey={reloadKey} />}
       </div>
       <Toast />
     </div>
@@ -101,24 +126,63 @@ function AdminLogin() {
   )
 }
 
-function Overview({ onGoTo }) {
-  const { orders, products } = useShop()
-  const valid = orders.filter((o) => o.status !== 'Dibatalkan')
-  const revenue = valid.reduce((sum, o) => sum + o.total, 0)
-  const waiting = orders.filter((o) => o.status === 'Menunggu Konfirmasi').length
+// Pesan error yang tampil di atas tab kalau data admin gagal diambil.
+function LoadError({ message }) {
+  return <p role="alert" className="rounded-[12px] bg-accent-red/10 px-4 py-3 text-sm text-accent-red">{message}</p>
+}
 
-  // Hitung donat terlaris dari semua pesanan yang tidak dibatalkan.
-  const sold = {}
-  valid.forEach((o) => o.items.forEach((i) => { sold[i.name] = (sold[i.name] ?? 0) + i.qty }))
-  const best = Object.entries(sold).sort((a, b) => b[1] - a[1]).slice(0, 5)
+// Pilihan rentang waktu di tab Ringkasan. code dikirim ke server, label tampil di tombol.
+const SUMMARY_RANGES = [
+  { code: 'hari-ini', label: 'Hari ini' },
+  { code: '7-hari', label: '7 hari' },
+  { code: '30-hari', label: '30 hari' },
+  { code: 'semua', label: 'Semua' },
+]
+
+// Tab Ringkasan. Semua angka dihitung server (GET /api/admin/summary), bukan dari daftar pesanan di browser.
+function Overview({ onOpenOrders, reloadKey }) {
+  const { products, loadAdminSummary } = useShop()
+  // Rentang waktu yang dipilih, berupa code dari SUMMARY_RANGES.
+  const [range, setRange] = useState('semua')
+  // Data ringkasan dari server. null selama belum datang.
+  const [summary, setSummary] = useState(null)
+  // Pesan error kalau ringkasan gagal diambil. '' artinya tidak ada.
+  const [error, setError] = useState('')
+
+  // Kapan jalan: saat tab dibuka, setiap kali rentang waktu diganti, dan setiap kali tombol "Muat ulang" ditekan.
+  // ignore mencegah jawaban lama menimpa jawaban baru kalau tombol ditekan berkali-kali.
+  useEffect(() => {
+    let ignore = false
+    const load = async () => {
+      const result = await loadAdminSummary(range)
+      if (ignore) return
+      if (result.ok) setSummary(result.data)
+      setError(result.ok ? '' : result.message)
+    }
+    load()
+    return () => { ignore = true }
+  }, [range, reloadKey, loadAdminSummary])
+
+  if (error) return <LoadError message={error} />
+  if (!summary) return <p className="text-neutral-dark/60">Memuat ringkasan...</p>
+
+  const orders = summary.latestOrders
+  const best = summary.bestSellers.map((item) => [item.name, item.quantity])
   const maxSold = best[0]?.[1] ?? 1
 
   return (
     <div className="flex flex-col gap-6">
+      {/* Rentang waktu hanya mengatur pendapatan, total pesanan, dan donat terlaris. */}
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Rentang waktu">
+        {SUMMARY_RANGES.map((item) => (
+          <FilterButton key={item.code} active={range === item.code} onClick={() => setRange(item.code)}>{item.label}</FilterButton>
+        ))}
+      </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="Pendapatan" value={formatRupiah(revenue)} icon="chart" />
-        <StatCard label="Total pesanan" value={orders.length} icon="bag" />
-        <StatCard label="Menunggu konfirmasi" value={waiting} icon="check" highlight={waiting > 0} />
+        <StatCard label="Pendapatan" value={formatRupiah(summary.revenue)} icon="chart" />
+        <StatCard label="Total pesanan" value={summary.totalOrders} icon="bag" />
+        {/* Hanya pesanan yang bisa langsung diproses: COD baru dan pesanan online yang sudah lunas. */}
+        <StatCard label="Perlu diproses" value={summary.needsAction} icon="check" highlight={summary.needsAction > 0} onClick={() => onOpenOrders('perlu-diproses')} />
         <StatCard label="Produk aktif" value={products.length} icon="box" />
       </div>
 
@@ -142,13 +206,13 @@ function Overview({ onGoTo }) {
         <section className="rounded-[20px] border border-neutral-dark/10 bg-[#FFFDF8] p-6">
           <div className="mb-5 flex items-center justify-between">
             <h2 className="font-headline text-2xl text-neutral-dark">Pesanan Terbaru</h2>
-            <button type="button" onClick={() => onGoTo('pesanan')} className="text-sm font-semibold text-accent-dark hover:underline">Semua →</button>
+            <button type="button" onClick={() => onOpenOrders('')} className="text-sm font-semibold text-accent-dark hover:underline">Semua →</button>
           </div>
           {orders.length === 0 ? (
             <p className="text-sm text-neutral-dark/60">Belum ada pesanan. Coba buat pesanan dari halaman toko.</p>
           ) : (
             <ul className="divide-y divide-neutral-dark/10">
-              {orders.slice(0, 5).map((o) => (
+              {orders.map((o) => (
                 <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
                   <div><p className="font-semibold text-neutral-dark">{o.customer.name}</p><p className="text-xs text-neutral-dark/55">{o.id}</p></div>
                   <div className="flex items-center gap-3"><StatusBadge status={o.status} /><span className="font-semibold">{formatRupiah(o.total)}</span></div>
@@ -162,15 +226,18 @@ function Overview({ onGoTo }) {
   )
 }
 
-function StatCard({ label, value, icon, highlight }) {
+// onClick opsional: kalau diisi, kartu menjadi tombol (contohnya membuka daftar pesanan yang perlu diproses).
+function StatCard({ label, value, icon, highlight, onClick }) {
+  const Tag = onClick ? 'button' : 'div'
   return (
-    <div className={`rounded-[20px] border p-5 ${highlight ? 'border-neutral-dark bg-neutral-dark text-white' : 'border-neutral-dark/10 bg-[#FFFDF8] text-neutral-dark'}`}>
+    <Tag type={onClick ? 'button' : undefined} onClick={onClick} className={`rounded-[20px] border p-5 text-left ${onClick ? 'transition hover:-translate-y-0.5 hover:shadow-md' : ''} ${highlight ? 'border-neutral-dark bg-neutral-dark text-white' : 'border-neutral-dark/10 bg-[#FFFDF8] text-neutral-dark'}`}>
       <span className={`mb-4 grid size-10 place-items-center rounded-full ${highlight ? 'bg-white/15' : 'bg-cream-deep'}`}>
         <Icon name={icon} className="size-5" />
       </span>
       <p className={`mb-1 text-xs font-semibold uppercase tracking-[0.12em] ${highlight ? 'text-white/60' : 'text-neutral-dark/50'}`}>{label}</p>
       <p className="text-2xl font-bold">{value}</p>
-    </div>
+      {onClick && <p className={`mt-2 text-xs font-semibold ${highlight ? 'text-white/70' : 'text-accent-dark'}`}>Lihat pesanan →</p>}
+    </Tag>
   )
 }
 
@@ -178,13 +245,15 @@ const EMPTY_PRODUCT = { name: '', category: '', price: '', description: '', imag
 const IMAGE_OPTIONS = Array.from({ length: 9 }, (_, i) => `/images/menu-${i + 1}.jpg`)
 
 function ProductManager() {
-  const { products, categories, saveProduct, deleteProduct, resetProducts, showToast } = useShop()
+  const { products, categories, saveProduct, deleteProduct, showToast } = useShop()
   // Produk yang sedang diedit atau ditambah.
   const [editing, setEditing] = useState(null) // null = form tertutup
   // Id produk yang menunggu konfirmasi hapus.
   const [confirmDelete, setConfirmDelete] = useState(null)
   // Pesan error form produk. '' artinya tidak ada.
   const [error, setError] = useState('')
+  // true selama produk sedang disimpan atau dihapus, supaya tombol tidak diklik dua kali.
+  const [isSaving, setIsSaving] = useState(false)
   const categoryOptions = categories.filter((c) => c !== 'All')
 
   const openForm = (product) => {
@@ -192,14 +261,26 @@ function ProductManager() {
     setEditing(product ? { ...product } : { ...EMPTY_PRODUCT, category: categoryOptions[0] ?? '' })
   }
 
-  const submit = (event) => {
+  // async karena produk disimpan ke database lewat server. Server juga mengecek isinya.
+  const submit = async (event) => {
     event.preventDefault()
     const price = Number(editing.price)
     if (editing.name.trim().length < 3) return setError('Nama produk minimal 3 karakter.')
-    if (!Number.isFinite(price) || price < 1000) return setError('Harga minimal Rp 1.000.')
-    saveProduct({ ...editing, name: editing.name.trim(), description: editing.description.trim(), price })
+    if (!Number.isInteger(price) || price < 1000) return setError('Harga minimal Rp 1.000, tanpa koma.')
+    setIsSaving(true)
+    const result = await saveProduct({ ...editing, name: editing.name.trim(), description: editing.description.trim(), price })
+    setIsSaving(false)
+    if (!result.ok) return setError(result.message)
     showToast(editing.id ? 'Produk diperbarui' : 'Produk ditambahkan')
     setEditing(null)
+  }
+
+  const remove = async (product) => {
+    setIsSaving(true)
+    const result = await deleteProduct(product.id)
+    setIsSaving(false)
+    setConfirmDelete(null)
+    showToast(result.ok ? 'Produk dihapus' : result.message)
   }
 
   return (
@@ -207,7 +288,6 @@ function ProductManager() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-neutral-dark/65">{products.length} produk</p>
         <div className="flex gap-2">
-          <button type="button" onClick={() => { resetProducts(); showToast('Produk kembali ke data awal') }} className="rounded-full border border-neutral-dark/25 bg-white px-4 py-2.5 text-sm font-semibold text-neutral-dark hover:bg-white/70">Reset data awal</button>
           <button type="button" onClick={() => openForm(null)} className="inline-flex items-center gap-2 rounded-full bg-neutral-dark px-5 py-2.5 text-sm font-semibold text-white hover:bg-choco-dark">
             <Icon name="plus" className="size-4" /> Tambah Produk
           </button>
@@ -235,7 +315,7 @@ function ProductManager() {
             {error && <p role="alert" className="text-sm text-accent-red">{error}</p>}
             <div className="ml-auto flex gap-2">
               <button type="button" onClick={() => setEditing(null)} className="rounded-full border border-neutral-dark/25 px-5 py-2.5 text-sm font-semibold">Batal</button>
-              <button type="submit" className="rounded-full bg-neutral-dark px-5 py-2.5 text-sm font-semibold text-white hover:bg-accent-dark">Simpan</button>
+              <button type="submit" disabled={isSaving} className="rounded-full bg-neutral-dark px-5 py-2.5 text-sm font-semibold text-white hover:bg-accent-dark disabled:opacity-60">{isSaving ? 'Menyimpan...' : 'Simpan'}</button>
             </div>
           </div>
         </form>
@@ -261,7 +341,7 @@ function ProductManager() {
                   <div className="flex justify-end gap-2">
                     {confirmDelete === p.id ? (
                       <>
-                        <button type="button" onClick={() => { deleteProduct(p.id); setConfirmDelete(null); showToast('Produk dihapus') }} className="rounded-full bg-accent-red px-3 py-1.5 text-xs font-semibold text-white">Ya, hapus</button>
+                        <button type="button" disabled={isSaving} onClick={() => remove(p)} className="rounded-full bg-accent-red px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">Ya, hapus</button>
                         <button type="button" onClick={() => setConfirmDelete(null)} className="rounded-full border border-neutral-dark/25 px-3 py-1.5 text-xs font-semibold">Batal</button>
                       </>
                     ) : (
@@ -281,26 +361,132 @@ function ProductManager() {
   )
 }
 
-function OrderManager() {
-  const { orders, updateOrderStatus, showToast } = useShop()
-  // Filter status pesanan yang sedang dipilih.
-  const [filter, setFilter] = useState('Semua')
+// Tombol filter berbentuk pil, dipakai di tab Ringkasan dan tab Pesanan.
+function FilterButton({ active, onClick, children }) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={active} className={`rounded-full px-4 py-2 text-xs font-semibold transition ${active ? 'bg-neutral-dark text-white' : 'bg-white text-neutral-dark hover:bg-white/70'}`}>
+      {children}
+    </button>
+  )
+}
+
+// Filter di tab Pesanan. code dikirim ke server ('' untuk semua). "Perlu diproses" hanya berisi
+// COD baru dan pesanan online yang sudah lunas, berbeda dari "Menunggu Konfirmasi" yang juga berisi
+// pesanan online yang belum dibayar.
+const ORDER_FILTERS = [
+  { code: '', label: 'Semua' },
+  { code: 'perlu-diproses', label: 'Perlu diproses' },
+  ...ORDER_STATUSES.map((text) => ({ code: getFulfillmentCode(text), label: text })),
+]
+
+// Tab Pesanan. Pesanan diambil per halaman (20 pesanan), lalu disaring dan dicari di server.
+function OrderManager({ initialFilter, reloadKey }) {
+  const { loadAdminOrders, updateOrderStatus, showToast } = useShop()
+  // Filter yang sedang dipilih, berupa code dari ORDER_FILTERS. Awalnya dari AdminPage
+  // (tab ini dibuat ulang setiap kali dibuka, jadi initialFilter selalu terbaca).
+  const [filter, setFilter] = useState(initialFilter)
+  // Isi kotak pencarian, berubah setiap kali admin mengetik.
+  const [searchText, setSearchText] = useState('')
+  // Pencarian yang dikirim ke server. Diisi 300 ms setelah admin berhenti mengetik,
+  // supaya server tidak ditanya di setiap huruf.
+  const [search, setSearch] = useState('')
+  // Halaman yang sedang dibuka, mulai dari 1.
+  const [page, setPage] = useState(1)
+  // Jawaban server untuk halaman ini: { orders, page, totalPages, counts }. null selama belum datang.
+  const [result, setResult] = useState(null)
+  // Pesan error kalau pesanan gagal diambil. '' artinya tidak ada.
+  const [error, setError] = useState('')
+  // Angka yang dinaikkan setelah status diubah, supaya halaman ini diambil ulang.
+  const [refreshKey, setRefreshKey] = useState(0)
   // Nomor pesanan yang detailnya sedang terbuka. null artinya tidak ada.
   const [open, setOpen] = useState(null)
-  const shown = filter === 'Semua' ? orders : orders.filter((o) => o.status === filter)
+  // Nomor pesanan yang statusnya sedang disimpan. null artinya tidak ada.
+  const [savingId, setSavingId] = useState(null)
+
+  // Kapan jalan: setiap kali isi kotak pencarian berubah. Timer lama dibatalkan kalau admin masih mengetik.
+  // Pencarian baru selalu kembali ke halaman 1.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchText.trim())
+      setPage(1)
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [searchText])
+
+  // Kapan jalan: saat tab dibuka, dan setiap kali filter, pencarian, halaman, refreshKey, atau reloadKey berubah.
+  // ignore mencegah jawaban halaman lama menimpa halaman baru kalau admin cepat berpindah halaman.
+  useEffect(() => {
+    let ignore = false
+    const load = async () => {
+      const response = await loadAdminOrders(filter, search, page)
+      if (ignore) return
+      // Halaman bisa jadi kosong kalau pesanan terakhirnya baru pindah status. Pindah ke halaman terakhir yang ada.
+      if (response.ok && response.data.page > response.data.totalPages) {
+        setPage(response.data.totalPages)
+        return
+      }
+      if (response.ok) setResult(response.data)
+      setError(response.ok ? '' : response.message)
+    }
+    load()
+    return () => { ignore = true }
+  }, [filter, search, page, refreshKey, reloadKey, loadAdminOrders])
+
+  // Pindah halaman lewat tombol di bawah daftar, lalu kembali ke atas supaya pesanan pertama langsung terlihat.
+  const goToPage = (number) => {
+    setPage(number)
+    window.scrollTo({ top: 0 })
+  }
+
+  // Ganti filter selalu kembali ke halaman 1, karena jumlah halamannya berbeda.
+  const chooseFilter = (status) => {
+    setFilter(status)
+    setPage(1)
+  }
+
+  // Status disimpan ke database, lalu halaman diambil ulang. Kalau server menolak,
+  // pilihan di layar kembali ke status lama, karena select memakai o.status yang tidak berubah.
+  const changeStatus = async (order, status) => {
+    setSavingId(order.id)
+    const response = await updateOrderStatus(order.id, status)
+    setSavingId(null)
+    showToast(response.ok ? `${order.id}: ${status}` : response.message)
+    if (response.ok) setRefreshKey((key) => key + 1)
+  }
+
+  // Kotak pencarian selalu tampil, juga saat memuat atau error, supaya teks yang sedang diketik tidak hilang.
+  const searchBox = (
+    <input
+      type="search"
+      value={searchText}
+      onChange={(event) => setSearchText(event.target.value)}
+      maxLength={100}
+      placeholder="Cari nomor pesanan, nama, HP, atau email"
+      aria-label="Cari pesanan"
+      className="w-full rounded-full border border-neutral-dark/20 bg-white px-5 py-2.5 text-sm text-neutral-dark outline-none focus:border-primary sm:max-w-md"
+    />
+  )
+
+  if (error) return <div className="flex flex-col gap-5">{searchBox}<LoadError message={error} /></div>
+  if (!result) return <div className="flex flex-col gap-5">{searchBox}<p className="text-neutral-dark/60">Memuat pesanan...</p></div>
+
+  const shown = result.orders
+  // Jumlah per filter dari server, sesuai pencarian. Kunci 'semua' untuk filter Semua.
+  const countFor = (code) => result.counts[code === '' ? 'semua' : code] ?? 0
 
   return (
     <div className="flex flex-col gap-5">
+      {searchBox}
       <div className="flex flex-wrap gap-2">
-        {['Semua', ...ORDER_STATUSES].map((s) => (
-          <button key={s} type="button" onClick={() => setFilter(s)} className={`rounded-full px-4 py-2 text-xs font-semibold transition ${filter === s ? 'bg-neutral-dark text-white' : 'bg-white text-neutral-dark hover:bg-white/70'}`}>
-            {s} ({s === 'Semua' ? orders.length : orders.filter((o) => o.status === s).length})
-          </button>
+        {ORDER_FILTERS.map((item) => (
+          <FilterButton key={item.code} active={filter === item.code} onClick={() => chooseFilter(item.code)}>
+            {item.label} ({countFor(item.code)})
+          </FilterButton>
         ))}
       </div>
 
       {shown.length === 0 ? (
-        <p className="rounded-[20px] border border-neutral-dark/10 bg-[#FFFDF8] p-10 text-center text-neutral-dark/60">Tidak ada pesanan.</p>
+        <p className="rounded-[20px] border border-neutral-dark/10 bg-[#FFFDF8] p-10 text-center text-neutral-dark/60">{search ? `Tidak ada pesanan yang cocok dengan "${search}".` : 'Tidak ada pesanan.'}</p>
       ) : (
         <ul className="flex flex-col gap-3">
           {shown.map((o) => (
@@ -310,9 +496,12 @@ function OrderManager() {
                   <p className="font-semibold text-neutral-dark">{o.id} · {o.customer.name}</p>
                   <p className="text-xs text-neutral-dark/55">{formatTanggal(o.createdAt)} · {o.items.length} jenis donat · {o.delivery === 'antar' ? 'Diantar' : 'Ambil di toko'}</p>
                 </button>
+                {/* Status bayar ditampilkan di luar detail, karena pesanan online yang belum lunas tidak bisa diproses. */}
+                <StatusBadge status={o.payment === 'cod' ? 'COD' : PAYMENT_STATUS_TEXT[o.paymentStatus]} />
                 <strong className="text-accent-dark">{formatRupiah(o.total)}</strong>
                 <label className="sr-only" htmlFor={`status-${o.id}`}>Status {o.id}</label>
-                <select id={`status-${o.id}`} value={o.status} onChange={(e) => { updateOrderStatus(o.id, e.target.value); showToast(`${o.id}: ${e.target.value}`) }} className="rounded-full border border-neutral-dark/20 bg-cream-deep px-3 py-2 text-xs font-semibold text-neutral-dark">
+                {/* Pesanan batal dikunci, karena server menolak menghidupkannya lagi. */}
+                <select id={`status-${o.id}`} value={o.status} disabled={savingId === o.id || o.status === 'Dibatalkan'} onChange={(e) => changeStatus(o, e.target.value)} className="rounded-full border border-neutral-dark/20 bg-cream-deep px-3 py-2 text-xs font-semibold text-neutral-dark disabled:opacity-60">
                   {ORDER_STATUSES.map((s) => <option key={s}>{s}</option>)}
                 </select>
               </div>
@@ -325,15 +514,23 @@ function OrderManager() {
                   <dl className="flex flex-col gap-1.5 text-neutral-dark/75">
                     <div><dt className="inline font-semibold text-neutral-dark">HP: </dt><dd className="inline">{o.customer.phone}</dd></div>
                     {o.delivery === 'antar' && <div><dt className="inline font-semibold text-neutral-dark">Alamat: </dt><dd className="inline">{o.customer.address}</dd></div>}
-                    <div><dt className="inline font-semibold text-neutral-dark">Bayar: </dt><dd className="inline uppercase">{o.payment}</dd></div>
+                    <div><dt className="inline font-semibold text-neutral-dark">Bayar: </dt><dd className="inline"><span className="uppercase">{o.payment}</span>{o.payment !== 'cod' && ` · ${PAYMENT_STATUS_TEXT[o.paymentStatus] ?? o.paymentStatus}`}</dd></div>
                     {o.customer.note && <div><dt className="inline font-semibold text-neutral-dark">Catatan: </dt><dd className="inline">{o.customer.note}</dd></div>}
-                    <div><dt className="inline font-semibold text-neutral-dark">Akun: </dt><dd className="inline">{o.userEmail ?? 'Tamu'}</dd></div>
+                    <div><dt className="inline font-semibold text-neutral-dark">Akun: </dt><dd className="inline">{o.userEmail ?? 'Tanpa akun (pesanan lama)'}</dd></div>
                   </dl>
                 </div>
               )}
             </li>
           ))}
         </ul>
+      )}
+
+      {result.totalPages > 1 && (
+        <nav className="flex items-center justify-center gap-3 text-sm" aria-label="Halaman pesanan">
+          <button type="button" onClick={() => goToPage(page - 1)} disabled={page <= 1} className="rounded-full border border-neutral-dark/25 bg-white px-4 py-2 font-semibold text-neutral-dark disabled:opacity-40">← Sebelumnya</button>
+          <span className="text-neutral-dark/70">Halaman {result.page} dari {result.totalPages}</span>
+          <button type="button" onClick={() => goToPage(page + 1)} disabled={page >= result.totalPages} className="rounded-full border border-neutral-dark/25 bg-white px-4 py-2 font-semibold text-neutral-dark disabled:opacity-40">Berikutnya →</button>
+        </nav>
       )}
     </div>
   )

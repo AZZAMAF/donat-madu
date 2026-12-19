@@ -1,4 +1,6 @@
 import { betterAuth } from 'better-auth'
+import { APIError } from 'better-auth/api'
+import { CLIENT_URL } from './config.js'
 import pool from './db.js'
 
 // Tanpa secret sendiri, cookie login bisa dipalsukan. Jadi server lebih baik berhenti daripada jalan tanpa ini.
@@ -8,6 +10,26 @@ if (!process.env.BETTER_AUTH_SECRET) {
 
 // Semua pengaturan login ada di file ini.
 // Better Auth mengurus daftar, login, logout, hash password, dan session, jadi kita tidak menulisnya sendiri.
+// Better Auth tidak mengecek panjang nama dan nomor HP, jadi dicek di sini, saat daftar dan saat data diri diubah.
+// Hanya kolom yang ikut dikirim yang ada di data, jadi kolom lain tidak dicek.
+// Hasilnya data yang sama, dengan nama dan nomor HP yang spasi di awal dan akhirnya sudah dibuang.
+function checkProfileFields(data) {
+  const checked = { ...data }
+  if (data.name !== undefined) {
+    checked.name = String(data.name).trim()
+    if (checked.name.length < 2 || checked.name.length > 80) {
+      throw new APIError('BAD_REQUEST', { message: 'Nama harus 2 sampai 80 karakter.' })
+    }
+  }
+  if (data.phone !== undefined && data.phone !== null) {
+    checked.phone = String(data.phone).trim()
+    if (!/^[0-9+\- ]{0,20}$/.test(checked.phone)) {
+      throw new APIError('BAD_REQUEST', { message: 'Nomor HP hanya boleh berisi angka, maksimal 20 karakter.' })
+    }
+  }
+  return checked
+}
+
 export const auth = betterAuth({
   // Memakai koneksi database yang sama dengan menu dan pesanan, supaya tidak ada dua pool.
   database: pool,
@@ -20,13 +42,20 @@ export const auth = betterAuth({
 
   // Alamat website yang boleh memakai login ini. Request dari website lain ditolak,
   // supaya situs jahat tidak bisa login atau logout atas nama pengunjung.
-  trustedOrigins: ['http://localhost:5173'],
+  trustedOrigins: [CLIENT_URL],
 
   emailAndPassword: {
     // Login memakai email dan password. Cara lain (Google dan lainnya) tidak diaktifkan.
     enabled: true,
     // Password pendek mudah ditebak. Angka ini harus sama dengan pengecekan di LoginPage.jsx.
     minPasswordLength: 8,
+  },
+
+  // Pembatas percobaan login dan daftar. Bawaan Better Auth hanya aktif saat NODE_ENV=production,
+  // jadi dinyalakan selalu, supaya password tidak bisa ditebak berkali-kali dengan cepat.
+  // Aturan bawaannya: masuk dan daftar paling banyak 3 kali per 10 detik per IP.
+  rateLimit: {
+    enabled: true,
   },
 
   session: {
@@ -43,6 +72,32 @@ export const auth = betterAuth({
       // input: false artinya role tidak bisa dikirim lewat form atau request.
       // Tanpa ini, orang bisa mendaftar sambil mengirim role 'admin'.
       role: { type: 'string', required: false, defaultValue: 'customer', input: false },
+    },
+  },
+
+  databaseHooks: {
+    user: {
+      create: {
+        // Dijalankan sebelum akun baru disimpan (POST /api/auth/sign-up/email).
+        // Aturannya sama dengan saat data diri diubah, supaya nama dan nomor HP tidak bisa
+        // diisi sembarangan lewat form daftar.
+        before: async (data, ctx) => {
+          if (ctx?.path === '/sign-up/email' && data.image) {
+            throw new APIError('BAD_REQUEST', { message: 'Foto profil belum bisa dipasang.' })
+          }
+          return { data: checkProfileFields(data) }
+        },
+      },
+      update: {
+        // Dijalankan sebelum data akun diubah, termasuk dari halaman Data Diri (POST /api/auth/update-user).
+        before: async (data, ctx) => {
+          // Foto profil belum dipakai. Ditolak dari form, supaya orang tidak memasang alamat gambar sembarangan.
+          if (ctx?.path === '/update-user' && data.image !== undefined) {
+            throw new APIError('BAD_REQUEST', { message: 'Foto profil belum bisa diubah.' })
+          }
+          return { data: checkProfileFields(data) }
+        },
+      },
     },
   },
 
