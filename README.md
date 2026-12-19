@@ -93,6 +93,12 @@ psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-rate-limit.sql
 ```
 
+**Database lama yang dibuat sebelum ada stok produk** perlu menjalankan `add-stock.sql` sekali. File ini aman dijalankan berkali-kali.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-stock.sql
+```
+
 **Semua database** sebaiknya menjalankan `add-indexes.sql`, supaya daftar pesanan tetap cepat saat pesanannya sudah banyak. File ini aman dijalankan berkali-kali.
 
 ```bash
@@ -362,6 +368,7 @@ Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersim
 - Aturan voucher dan ongkir ada di `client/src/data/vouchers.js` dan `server/vouchers.js`. Kalau diubah, ubah dua-duanya. `npm test` gagal kalau keduanya berbeda.
 - Voucher hanya berlaku sampai tanggal `validUntil` (jam Jakarta), dicek di client dan server. Semua voucher sekarang berakhir 31 Desember 2026. Perpanjang tanggalnya di kedua file kalau promo masih jalan.
 - Pesanan online yang tidak dibayar dalam 24 jam sejak dibuat, atau yang pembayarannya gagal, otomatis dibatalkan. Batasnya diatur di `PAYMENT_DEADLINE_HOURS` (`server/config.js`). Pengecekannya berjalan saat server menyala, setiap 10 menit, dan saat daftar pesanan atau halaman bayar dibuka. Pesanan COD tidak ikut dibatalkan.
+- Stok produk diisi admin di form produk. Kosong artinya tidak dibatasi, 0 artinya habis. Stok berkurang saat pesanan dibuat (dicek lagi di server, jadi dua pembeli tidak bisa membeli stok terakhir yang sama), dan kembali saat pesanan yang belum dikirim dibatalkan, lewat trigger `orders_return_stock` di database. Pesanan yang sudah dikirim atau selesai lalu dibatalkan tidak mengembalikan stok.
 - Pesanan online baru bisa diubah ke Diproses, Dikirim, atau Selesai setelah lunas. COD bisa langsung diproses.
 - "Pendapatan" di dashboard hanya menghitung pesanan online yang lunas dan COD yang sudah Selesai.
 - Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Dua angka terakhir bisa diubah lewat `ORDER_RATE_LIMIT` dan `WRITE_RATE_LIMIT` di `.env` (tes otomatis menaikkannya). Hitungannya disimpan di database (tabel `rate_limits` dan `"rateLimit"`), jadi tidak ulang dari nol saat server di-restart.

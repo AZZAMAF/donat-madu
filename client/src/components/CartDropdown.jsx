@@ -1,8 +1,10 @@
 import { Link } from 'react-router-dom'
 import { formatRupiah } from '../utils/format'
+import { useShop } from '../context/ShopContext'
 import QuantityCounter from './QuantityCounter'
 
 export default function CartDropdown({ cart, onQtyChange, onRemove, onClose }) {
+  const { getMaxQty } = useShop()
   const totalHarga = cart.reduce((total, item) => total + item.price * item.qty, 0)
 
   return (
@@ -26,7 +28,7 @@ export default function CartDropdown({ cart, onQtyChange, onRemove, onClose }) {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    <QuantityCounter value={item.qty} name={item.name} onChange={(qty) => onQtyChange(item.id, qty)} />
+                    <QuantityCounter value={item.qty} name={item.name} max={Math.max(1, getMaxQty(item.id))} onChange={(qty) => onQtyChange(item.id, qty)} />
                     <button
                       type="button"
                       aria-label={`Hapus ${item.name} dari keranjang`}

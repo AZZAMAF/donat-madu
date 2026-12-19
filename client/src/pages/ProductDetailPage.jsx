@@ -16,7 +16,7 @@ export default function ProductDetailPage() {
 
 function ProductDetail({ id }) {
   const navigate = useNavigate()
-  const { products, loading, getProduct, addToCart, isWishlisted, toggleWishlist } = useShop()
+  const { products, loading, getProduct, addToCart, isWishlisted, toggleWishlist, getMaxQty } = useShop()
   // TUGAS: COUNTER DENGAN useState. Jumlah donat yang mau dibeli, diubah lewat tombol - dan + di QuantityCounter.
   const [qty, setQty] = useState(1)
 
@@ -28,6 +28,9 @@ function ProductDetail({ id }) {
   if (!product) return <NotFoundPage message="Donat yang kamu cari tidak ada atau sudah tidak dijual." />
 
   const liked = isWishlisted(product.id)
+  // Sisa stok. 0 artinya habis, jadi tombol beli dimatikan.
+  const maxQty = getMaxQty(product.id)
+  const isSoldOut = maxQty === 0
   // Utamakan kategori yang sama, lalu lengkapi dengan menu lain supaya selalu 3 kartu.
   const others = products.filter((p) => p.id !== product.id)
   const related = [
@@ -71,7 +74,9 @@ function ProductDetail({ id }) {
 
           <div className="mb-4 flex flex-wrap items-center gap-4">
             <span className="text-sm font-semibold text-neutral-dark">Jumlah</span>
-            <QuantityCounter value={qty} name={product.name} onChange={setQty} />
+            <QuantityCounter value={Math.min(qty, Math.max(1, maxQty))} name={product.name} max={Math.max(1, maxQty)} onChange={setQty} />
+            {isSoldOut && <span className="text-sm font-semibold text-accent-red">Habis</span>}
+            {!isSoldOut && product.stock !== null && product.stock !== undefined && product.stock <= 5 && <span className="text-sm font-semibold text-accent-dark">Sisa {product.stock}</span>}
             <span className="text-sm text-neutral-dark/60">Subtotal {formatRupiah(product.price * qty)}</span>
           </div>
 
@@ -79,14 +84,16 @@ function ProductDetail({ id }) {
             <button
               type="button"
               onClick={() => addToCart(product, qty)}
-              className="inline-flex h-12 items-center gap-2 rounded-full bg-neutral-dark px-7 font-semibold text-white transition hover:bg-choco-dark"
+              disabled={isSoldOut}
+              className="inline-flex h-12 items-center gap-2 rounded-full bg-neutral-dark px-7 disabled:cursor-not-allowed disabled:opacity-40 font-semibold text-white transition hover:bg-choco-dark"
             >
               <Icon name="bag" className="size-5" /> Tambah ke Keranjang
             </button>
             <button
               type="button"
               onClick={buyNow}
-              className="inline-flex h-12 items-center rounded-full border border-neutral-dark px-7 font-semibold text-neutral-dark transition hover:bg-neutral-dark hover:text-white"
+              disabled={isSoldOut}
+              className="disabled:cursor-not-allowed disabled:opacity-40 inline-flex h-12 items-center rounded-full border border-neutral-dark px-7 font-semibold text-neutral-dark transition hover:bg-neutral-dark hover:text-white"
             >
               Beli Sekarang
             </button>

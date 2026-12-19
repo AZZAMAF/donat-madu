@@ -10,7 +10,7 @@ import { formatRupiah } from '../utils/format'
 import { calculateTotals } from '../utils/order'
 
 export default function CartPage() {
-  const { cart, changeQty, removeFromCart, clearCart, voucherCode, totalQty } = useShop()
+  const { cart, changeQty, removeFromCart, clearCart, voucherCode, totalQty, getMaxQty } = useShop()
   const totals = calculateTotals(cart, voucherCode)
 
   return (
@@ -34,7 +34,9 @@ export default function CartPage() {
                       <p className="text-sm text-neutral-dark/60">{formatRupiah(item.price)} / pcs</p>
                     </div>
                     <div className="flex items-center justify-between gap-4 sm:justify-end">
-                      <QuantityCounter value={item.qty} name={item.name} onChange={(qty) => changeQty(item.id, qty)} />
+                      <QuantityCounter value={item.qty} name={item.name} max={Math.max(1, getMaxQty(item.id))} onChange={(qty) => changeQty(item.id, qty)} />
+                      {getMaxQty(item.id) === 0 && <p className="text-xs font-semibold text-accent-red">Habis, hapus dari keranjang</p>}
+                      {getMaxQty(item.id) > 0 && item.qty > getMaxQty(item.id) && <p className="text-xs font-semibold text-accent-red">Stok tinggal {getMaxQty(item.id)}</p>}
                       <strong className="w-28 text-right text-accent-dark">{formatRupiah(item.price * item.qty)}</strong>
                       <button
                         type="button"
