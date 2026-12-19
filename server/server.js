@@ -2121,6 +2121,24 @@ if (CLIENT_DIST) {
   // File di /assets namanya berisi hash, jadi aman disimpan browser selama setahun.
   app.use('/assets', express.static(path.join(CLIENT_DIST, 'assets'), { immutable: true, maxAge: '1y' }))
   app.use(express.static(CLIENT_DIST, { index: false }))
+  // Content-Security-Policy untuk website: script hanya dari alamat sendiri, jadi script sisipan orang lain
+  // tidak dijalankan browser. Font dari Google Fonts, gambar produk boleh dari https (admin bisa memakai link gambar).
+  // connect-src 'self': website hanya memanggil API di alamat yang sama.
+  app.use((req, res, next) => {
+    res.setHeader('Content-Security-Policy', [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com",
+      "img-src 'self' data: https:",
+      "connect-src 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+    ].join('; '))
+    next()
+  })
+
   // Alamat lain (/menu/3, /profil, ...) dijawab index.html, lalu React Router yang memilih halamannya.
   // Alamat yang berbentuk file (ada titik, contoh /images/salah.png) tetap 404, supaya gambar rusak tidak terlihat seperti halaman.
   app.get('/{*path}', (req, res) => {
