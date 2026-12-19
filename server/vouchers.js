@@ -1,25 +1,38 @@
-// Aturan voucher versi server.
-// PENTING: kalau ubah voucher atau ongkir di sini, ubah juga di client/src/data/vouchers.js.
-// test/vouchers.test.js gagal kalau isi kedua file tidak sama.
-// Server punya salinan sendiri karena
-// angka diskon yang dikirim browser bisa diubah orang, jadi tidak boleh langsung dipercaya.
+// Aturan hitung voucher versi server. Daftar vouchernya ada di tabel vouchers (lihat add-vouchers.sql),
+// dan diatur admin dari dashboard. Server menghitung diskonnya sendiri, karena angka dari browser bisa diubah orang.
+// Aturan yang sama ada di client/src/utils/order.js. test/vouchers.test.js gagal kalau hasil keduanya berbeda.
 //
 // type:
 // - percent  : potongan persen dari subtotal, paling banyak sebesar maxDiscount
-// - fixed    : potongan nominal tetap
+// - fixed    : potongan nominal tetap, paling banyak sebesar subtotal
 // - shipping : gratis ongkir
-// Ongkir untuk pengiriman 'antar', dalam rupiah.
+// Ongkir untuk pengiriman 'antar', dalam rupiah. Harus sama dengan SHIPPING_FEE di client/src/data/vouchers.js.
 export const SHIPPING_FEE = 10000
 
-export const VOUCHERS = [
-  { code: 'HONEY15', type: 'percent', value: 15, maxDiscount: 30000, minSpend: 100000, validUntil: '2026-12-31' },
-  { code: 'MADUBARU', type: 'fixed', value: 10000, minSpend: 50000, validUntil: '2026-12-31' },
-  { code: 'ONGKIRGRATIS', type: 'shipping', minSpend: 75000, validUntil: '2026-12-31' },
-  { code: 'BOXHEMAT', type: 'percent', value: 20, maxDiscount: 60000, minSpend: 250000, validUntil: '2026-12-31' },
-  { code: 'MEMBER10', type: 'percent', value: 10, maxDiscount: 20000, minSpend: 60000, validUntil: '2026-12-31' },
-  { code: 'HAPPYHOUR', type: 'fixed', value: 5000, minSpend: 40000, validUntil: '2026-12-31' },
-  { code: 'FLASHMADU', type: 'percent', value: 25, maxDiscount: 25000, minSpend: 80000, validUntil: '2026-12-31' },
-]
+// Satu baris tabel vouchers menjadi object yang dipakai server dan website.
+export function toVoucher(row) {
+  return {
+    code: row.code,
+    title: row.title,
+    description: row.description,
+    type: row.type,
+    value: row.value,
+    maxDiscount: row.max_discount,
+    minSpend: row.min_spend,
+    color: row.color,
+    // DATE dibaca sebagai teks YYYY-MM-DD (lihat db.js), jadi tidak bergeser karena zona waktu.
+    validUntil: row.valid_until,
+    flash: row.is_flash,
+    isActive: row.is_active,
+  }
+}
+
+// Mencari voucher yang belum dihapus berdasarkan kode. Huruf kecil dianggap sama dengan huruf besar.
+// Hasilnya null kalau tidak ada. Masa berlakunya dicek terpisah dengan isVoucherActive.
+export async function findVoucher(db, code) {
+  const result = await db.query('SELECT * FROM vouchers WHERE code = $1 AND is_active', [String(code).trim().toUpperCase()])
+  return result.rows[0] ? toVoucher(result.rows[0]) : null
+}
 
 // true kalau voucher masih berlaku hari ini. Tanggal dihitung dengan jam Jakarta (WIB),
 // supaya voucher tidak berakhir 7 jam lebih awal atau lebih lambat dari tanggal yang tertulis di halaman Promo.
@@ -37,8 +50,9 @@ export function calculateDiscount(voucher, subtotal, shippingFee) {
     return shippingFee
   }
 
+  // Potongan tetap tidak boleh lebih besar dari harga donatnya, supaya total tidak minus.
   if (voucher.type === 'fixed') {
-    return voucher.value
+    return Math.min(voucher.value, subtotal)
   }
 
   // Sisanya pasti tipe 'percent'.

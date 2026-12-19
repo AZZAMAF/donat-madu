@@ -1,36 +1,39 @@
-// Voucher dan ongkir ditulis di dua tempat: server/vouchers.js (dipakai menghitung harga)
-// dan client/src/data/vouchers.js (dipakai menampilkan harga). Tes ini gagal kalau keduanya berbeda,
-// supaya harga di layar tidak berbeda dengan harga yang ditagih server.
+// Tes aturan hitung voucher yang dipakai bersama oleh client dan server.
+// Daftar vouchernya sendiri ada di database (tabel vouchers), dites di voucher-admin.test.js.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as clientData from '../../client/src/data/vouchers.js'
+import * as clientOrder from '../../client/src/utils/order.js'
 import * as serverData from '../vouchers.js'
-
-// Hanya aturan hitungan yang dibandingkan. Judul, warna, dan deskripsi hanya ada di client.
-function rules(voucher) {
-  return {
-    code: voucher.code,
-    type: voucher.type,
-    // Voucher ongkir tidak memakai value di server, karena potongannya selalu sebesar ongkir.
-    value: voucher.type === 'shipping' ? null : voucher.value,
-    maxDiscount: voucher.maxDiscount ?? null,
-    minSpend: voucher.minSpend,
-    validUntil: voucher.validUntil,
-  }
-}
 
 test('ongkir client dan server sama', () => {
   assert.equal(clientData.SHIPPING_FEE, serverData.SHIPPING_FEE)
 })
 
-test('voucher berlaku sampai akhir tanggal validUntil, jam Jakarta', () => {
+test('voucher berlaku sampai akhir tanggal validUntil, jam Jakarta, di client dan server', () => {
   const voucher = { validUntil: '2026-12-31' }
-  // 31 Desember 23.59 WIB sama dengan 16.59 UTC.
-  assert.equal(serverData.isVoucherActive(voucher, new Date('2026-12-31T16:59:00Z')), true)
-  // 1 Januari 00.01 WIB sama dengan 31 Desember 17.01 UTC.
-  assert.equal(serverData.isVoucherActive(voucher, new Date('2026-12-31T17:01:00Z')), false)
+  for (const isActive of [serverData.isVoucherActive, clientOrder.isVoucherActive]) {
+    assert.equal(isActive(voucher, new Date('2026-12-31T16:59:00Z')), true)
+    assert.equal(isActive(voucher, new Date('2026-12-31T17:01:00Z')), false)
+  }
 })
 
-test('aturan voucher client dan server sama', () => {
-  assert.deepEqual(clientData.VOUCHERS.map(rules), serverData.VOUCHERS.map(rules))
+test('potongan client dan server sama untuk semua jenis voucher', () => {
+  const vouchers = [
+    { code: 'PERSEN', type: 'percent', value: 15, maxDiscount: 30000, minSpend: 0, validUntil: '2099-12-31' },
+    { code: 'TETAP', type: 'fixed', value: 10000, minSpend: 0, validUntil: '2099-12-31' },
+    { code: 'ONGKIR', type: 'shipping', value: null, minSpend: 0, validUntil: '2099-12-31' },
+  ]
+  for (const voucher of vouchers) {
+    for (const price of [5000, 60000, 400000]) {
+      const cart = [{ price: price, qty: 1 }]
+      const client = clientOrder.calculateTotals(cart, voucher.code, 'antar', vouchers)
+      const server = serverData.calculateDiscount(voucher, price, serverData.SHIPPING_FEE)
+      assert.equal(client.discount, server, `${voucher.code} untuk ${price}`)
+    }
+  }
+})
+
+test('potongan tetap tidak lebih besar dari subtotal', () => {
+  assert.equal(serverData.calculateDiscount({ type: 'fixed', value: 10000 }, 4000, 0), 4000)
 })

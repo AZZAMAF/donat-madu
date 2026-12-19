@@ -17,7 +17,7 @@ const APP_URL = `http://localhost:${VITE_PORT}`
 // Server tes harus menerima request dari alamat Vite ini (CORS dan Better Auth). Diisi sebelum helpers dimuat,
 // karena startServer menyalin process.env ke server.
 process.env.CLIENT_URL = APP_URL
-const { BASE_URL, cleanup, createUser, request, startServer } = await import('./helpers.js')
+const { BASE_URL, cleanup, createUser, pool, request, startServer } = await import('./helpers.js')
 
 const CLIENT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'client')
 const CHROME_PATH = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/chromium-browser', '/usr/bin/chromium']
@@ -119,6 +119,37 @@ test('pencarian menemukan pesanan, lalu statusnya bisa diubah', { skip }, async 
 test('pencarian tanpa hasil menampilkan pesan', { skip }, async () => {
   await page.getByLabel('Cari pesanan').fill('tidak-ada-' + Date.now())
   await page.getByText(/Tidak ada pesanan yang cocok/).waitFor()
+})
+
+test('admin menambah voucher, lalu memperpanjangnya, dan voucher tampil di halaman Promo', { skip }, async () => {
+  const code = 'UITES' + Date.now().toString().slice(-6)
+  try {
+    await page.goto(APP_URL + '/admin')
+    await page.getByRole('tab', { name: 'Voucher' }).click()
+    await page.getByRole('button', { name: 'Tambah Voucher' }).click()
+    await page.getByLabel('Kode').fill(code)
+    await page.getByLabel('Judul').fill('Voucher Tes Browser')
+    await page.getByLabel('Diskon (%)').fill('10')
+    await page.getByLabel('Potongan maksimal (Rp)').fill('5000')
+    await page.getByLabel('Minimal belanja (Rp)').fill('20000')
+    // Tanggal yang sudah lewat: voucher tersimpan, tapi tertulis Berakhir.
+    await page.getByLabel('Berlaku sampai').fill('2020-01-01')
+    await page.getByRole('button', { name: 'Simpan' }).click()
+    const row = page.getByRole('row').filter({ hasText: code })
+    await row.getByText('Berakhir').waitFor()
+
+    // Diperpanjang lewat form edit.
+    await row.getByRole('button', { name: `Edit voucher ${code}` }).click()
+    await page.getByLabel('Berlaku sampai').fill('2099-12-31')
+    await page.getByRole('button', { name: 'Simpan' }).click()
+    await row.getByText('31 Desember 2099').waitFor()
+    assert.equal(await row.getByText('Berakhir').count(), 0)
+
+    await page.goto(APP_URL + '/promo')
+    await page.getByText(code).first().waitFor()
+  } finally {
+    await pool.query('DELETE FROM vouchers WHERE code = $1', [code])
+  }
 })
 
 test('tidak ada error di console browser', { skip }, () => {

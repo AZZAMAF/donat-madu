@@ -4,6 +4,7 @@ import Icon from '../components/Icon'
 import PasswordInput from '../components/PasswordInput'
 import StatusBadge from '../components/StatusBadge'
 import Toast from '../components/Toast'
+import VoucherManager from '../components/VoucherManager'
 import { useShop } from '../context/ShopContext'
 import { BRAND } from '../data/content'
 import { categoryLabel, formatRupiah, formatTanggal } from '../utils/format'
@@ -16,6 +17,7 @@ const TABS = [
   { id: 'ringkasan', label: 'Ringkasan', icon: 'chart' },
   { id: 'produk', label: 'Produk', icon: 'box' },
   { id: 'pesanan', label: 'Pesanan', icon: 'bag' },
+  { id: 'voucher', label: 'Voucher', icon: 'tag' },
 ]
 
 // Dashboard admin punya route sendiri (/admin) dan tampilan terpisah dari toko.
@@ -85,6 +87,7 @@ export default function AdminPage() {
         {tab === 'ringkasan' && <Overview onOpenOrders={openOrders} reloadKey={reloadKey} />}
         {tab === 'produk' && <ProductManager />}
         {tab === 'pesanan' && <OrderManager initialFilter={orderFilter} reloadKey={reloadKey} />}
+        {tab === 'voucher' && <VoucherManager />}
       </div>
       <Toast />
     </div>

@@ -13,7 +13,7 @@ const inputClass =
 
 export default function CheckoutPage() {
   const navigate = useNavigate()
-  const { cart, user, voucherCode, placeOrder, getPaymentUrl, showToast } = useShop()
+  const { cart, user, voucherCode, placeOrder, getPaymentUrl, showToast, vouchers } = useShop()
   const savedAddresses = user?.addresses ?? []
   const mainAddress = savedAddresses.find((a) => a.isDefault)
   // Isi form. Nilai awalnya diambil dari alamat utama atau profil kalau sudah login.
@@ -32,7 +32,7 @@ export default function CheckoutPage() {
   // Pesan di atas tombol kalau pesanan gagal dibuat. '' artinya tidak ada error.
   const [submitError, setSubmitError] = useState('')
 
-  const totals = calculateTotals(cart, voucherCode, form.delivery)
+  const totals = calculateTotals(cart, voucherCode, form.delivery, vouchers)
 
   // Keranjang sudah kosong karena pesanan berhasil dibuat, dan halaman pembayaran sedang dibuka.
   if (isSubmitting && cart.length === 0) {

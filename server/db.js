@@ -7,6 +7,10 @@ if (!process.env.DATABASE_URL) {
 
 // Pool = kumpulan koneksi yang dipakai bergantian.
 // Membuka koneksi baru di setiap request itu lambat, jadi koneksinya dipakai ulang.
+// Kolom DATE (contoh: vouchers.valid_until) dibaca sebagai teks '2026-12-31', bukan Date.
+// Kalau dibaca sebagai Date, tanggalnya bisa bergeser sehari karena zona waktu server.
+pg.types.setTypeParser(pg.types.builtins.DATE, (value) => value)
+
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
 
 // Dipanggil kalau koneksi yang sedang menganggur terputus, misalnya PostgreSQL di-restart.

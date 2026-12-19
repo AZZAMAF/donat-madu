@@ -1,8 +1,9 @@
-import { SHIPPING_FEE, VOUCHERS } from '../data/vouchers.js'
+import { SHIPPING_FEE } from '../data/vouchers.js'
 
-export function findVoucher(code) {
+// vouchers: daftar voucher dari GET /api/vouchers (lihat ShopContext.jsx).
+export function findVoucher(vouchers, code) {
   if (!code) return null
-  return VOUCHERS.find((v) => v.code === code.trim().toUpperCase()) ?? null
+  return vouchers.find((v) => v.code === code.trim().toUpperCase()) ?? null
 }
 
 // true kalau voucher masih berlaku hari ini, dihitung dengan jam Jakarta (WIB).
@@ -23,8 +24,8 @@ export function getActivePromoSlides(slides, vouchers, now = new Date()) {
 }
 
 // Cek apakah voucher boleh dipakai untuk subtotal tertentu.
-export function checkVoucher(code, subtotal) {
-  const voucher = findVoucher(code)
+export function checkVoucher(vouchers, code, subtotal) {
+  const voucher = findVoucher(vouchers, code)
   if (!voucher) return { ok: false, message: 'Kode voucher tidak ditemukan.' }
   if (!isVoucherActive(voucher)) return { ok: false, message: `Voucher ${voucher.code} sudah berakhir.` }
   if (subtotal < voucher.minSpend) {
@@ -38,10 +39,10 @@ export function checkVoucher(code, subtotal) {
 }
 
 // Semua hitungan harga ada di sini supaya Keranjang, Checkout, dan Admin selalu sama.
-export function calculateTotals(cart, voucherCode, deliveryMethod = 'antar') {
+export function calculateTotals(cart, voucherCode, deliveryMethod = 'antar', vouchers = []) {
   const subtotal = cart.reduce((total, item) => total + item.price * item.qty, 0)
   const shipping = deliveryMethod === 'ambil' || subtotal === 0 ? 0 : SHIPPING_FEE
-  const result = checkVoucher(voucherCode, subtotal)
+  const result = checkVoucher(vouchers, voucherCode, subtotal)
 
   let discount = 0
   if (result.ok) {
