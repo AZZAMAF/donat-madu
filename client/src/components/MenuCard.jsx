@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import { useShop } from '../context/ShopContext'
 import { formatRupiah } from '../utils/format'
 import Icon from './Icon'
+import { StarDisplay } from './StarRating'
 
 export default function MenuCard({ item, onAddToCart }) {
   const { isWishlisted, toggleWishlist } = useShop()
@@ -28,6 +29,12 @@ export default function MenuCard({ item, onAddToCart }) {
         <h3 className="mb-2 font-headline text-2xl leading-tight text-neutral-dark">
           <Link to={`/menu/${item.id}`} className="transition hover:text-accent-dark">{item.name}</Link>
         </h3>
+        {item.ratingCount > 0 && (
+          <p className="mb-2 flex items-center gap-1.5 text-xs text-neutral-dark/60">
+            <StarDisplay value={item.ratingAverage} className="size-3.5" />
+            <span>{item.ratingAverage.toLocaleString('id-ID')} ({item.ratingCount})</span>
+          </p>
+        )}
         <p className="mb-5 text-sm leading-relaxed text-[#7A6455]">{item.description}</p>
 
         {/* Baris bawah: harga di kiri, aksi di kanan (seperti Figma). */}

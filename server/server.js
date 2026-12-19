@@ -285,9 +285,15 @@ app.get('/api/menu', async (req, res) => {
     // sedangkan frontend butuh nama kategorinya.
     const itemResult = await pool.query(
       `SELECT menu_items.id, menu_items.name, menu_items.description, menu_items.price,
-              categories.name AS category, menu_items.image, menu_items.stock
+              categories.name AS category, menu_items.image, menu_items.stock,
+              COALESCE(rating.average, 0)::float AS "ratingAverage", COALESCE(rating.total, 0)::int AS "ratingCount"
        FROM menu_items
        JOIN categories ON categories.id = menu_items.category_id
+       -- Rata-rata bintang dari ulasan yang tidak disembunyikan admin, dibulatkan 1 angka di belakang koma.
+       LEFT JOIN (
+         SELECT menu_item_id, ROUND(AVG(rating), 1) AS average, COUNT(*) AS total
+         FROM reviews WHERE NOT is_hidden GROUP BY menu_item_id
+       ) AS rating ON rating.menu_item_id = menu_items.id
        WHERE menu_items.is_active
        ORDER BY menu_items.sort_order`
     )
@@ -884,6 +890,135 @@ async function changeAddresses(userId, work) {
 }
 
 app.use('/api/addresses', requireLogin)
+
+// ---- ULASAN DONAT ----
+// Siapa saja boleh membaca ulasan. Menulis ulasan hanya untuk pembeli yang pesanannya berisi donat itu
+// dan sudah ditandai "selesai" oleh admin, supaya ulasan berasal dari orang yang benar-benar membeli.
+
+// Nama yang ditampilkan di ulasan: kata pertama nama akun, supaya nama lengkap pembeli tidak terlihat orang lain.
+function reviewerName(fullName) {
+  return String(fullName || '').trim().split(/\s+/)[0] || 'Pembeli'
+}
+
+function toReview(row) {
+  return {
+    id: row.id,
+    name: reviewerName(row.user_name),
+    rating: row.rating,
+    comment: row.comment,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+// id donat dari alamat, atau null kalau bukan angka.
+function readMenuId(value) {
+  const id = Number(value)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+// true kalau akun ini punya pesanan selesai yang berisi donat ini.
+async function hasFinishedOrderWith(userId, menuItemId) {
+  const result = await pool.query(
+    `SELECT 1 FROM orders JOIN order_items ON order_items.order_id = orders.id
+     WHERE orders.user_id = $1 AND orders.fulfillment_status = 'selesai' AND order_items.menu_item_id = $2
+     LIMIT 1`,
+    [userId, menuItemId]
+  )
+  return result.rowCount > 0
+}
+
+// GET /api/menu/:id/reviews: ulasan terbaru satu donat (paling banyak 50), plus rata-rata dan jumlahnya.
+app.get('/api/menu/:id/reviews', async (req, res) => {
+  const menuItemId = readMenuId(req.params.id)
+  if (!menuItemId) return res.status(404).json({ message: 'Donat tidak ditemukan.' })
+  try {
+    const summary = await pool.query(
+      `SELECT COALESCE(ROUND(AVG(rating), 1), 0)::float AS average, COUNT(*)::int AS total
+       FROM reviews WHERE menu_item_id = $1 AND NOT is_hidden`,
+      [menuItemId]
+    )
+    const list = await pool.query(
+      `SELECT reviews.*, "user".name AS user_name
+       FROM reviews JOIN "user" ON "user".id = reviews.user_id
+       WHERE reviews.menu_item_id = $1 AND NOT reviews.is_hidden
+       ORDER BY reviews.updated_at DESC, reviews.id DESC
+       LIMIT 50`,
+      [menuItemId]
+    )
+    res.json({ average: summary.rows[0].average, count: summary.rows[0].total, reviews: list.rows.map(toReview) })
+  } catch (error) {
+    console.error('Gagal mengambil ulasan:', error)
+    res.status(500).json({ message: 'Gagal memuat ulasan.' })
+  }
+})
+
+app.use('/api/menu/:id/my-review', requireLogin)
+
+// GET /api/menu/:id/my-review: apakah akun ini boleh mengulas donat ini, dan ulasannya kalau sudah ada.
+// Ulasan yang disembunyikan admin tetap terlihat oleh penulisnya, dengan hidden: true.
+app.get('/api/menu/:id/my-review', async (req, res) => {
+  const menuItemId = readMenuId(req.params.id)
+  if (!menuItemId) return res.status(404).json({ message: 'Donat tidak ditemukan.' })
+  try {
+    const result = await pool.query(
+      `SELECT reviews.*, "user".name AS user_name FROM reviews JOIN "user" ON "user".id = reviews.user_id
+       WHERE reviews.user_id = $1 AND reviews.menu_item_id = $2`,
+      [req.user.id, menuItemId]
+    )
+    const row = result.rows[0]
+    res.json({
+      canReview: await hasFinishedOrderWith(req.user.id, menuItemId),
+      review: row ? { ...toReview(row), hidden: row.is_hidden } : null,
+    })
+  } catch (error) {
+    console.error('Gagal mengambil ulasan akun:', error)
+    res.status(500).json({ message: 'Gagal memuat ulasan.' })
+  }
+})
+
+// PUT /api/menu/:id/my-review: menulis atau mengubah ulasan. Body: { rating: 1-5, comment: teks ≤ 500 }.
+app.put('/api/menu/:id/my-review', async (req, res) => {
+  const menuItemId = readMenuId(req.params.id)
+  if (!menuItemId) return res.status(404).json({ message: 'Donat tidak ditemukan.' })
+  const body = req.body || {}
+  const rating = body.rating
+  const comment = typeof body.comment === 'string' ? body.comment.trim() : body.comment === undefined ? '' : null
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+    return res.status(400).json({ message: 'Pilih 1 sampai 5 bintang.' })
+  }
+  if (comment === null || comment.length > 500) {
+    return res.status(400).json({ message: 'Ulasan paling panjang 500 huruf.' })
+  }
+  try {
+    if (!(await hasFinishedOrderWith(req.user.id, menuItemId))) {
+      return res.status(403).json({ message: 'Ulasan bisa ditulis setelah pesanan berisi donat ini selesai.' })
+    }
+    // Ulasan yang diubah setelah disembunyikan admin tetap tersembunyi, supaya tidak bisa muncul lagi dengan diedit.
+    await pool.query(
+      `INSERT INTO reviews (user_id, menu_item_id, rating, comment) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, menu_item_id) DO UPDATE SET rating = $3, comment = $4, updated_at = now()`,
+      [req.user.id, menuItemId, rating, comment]
+    )
+    res.json({ message: 'Ulasan tersimpan.' })
+  } catch (error) {
+    console.error('Gagal menyimpan ulasan:', error)
+    res.status(500).json({ message: 'Ulasan gagal disimpan.' })
+  }
+})
+
+// DELETE /api/menu/:id/my-review: menghapus ulasan sendiri.
+app.delete('/api/menu/:id/my-review', async (req, res) => {
+  const menuItemId = readMenuId(req.params.id)
+  if (!menuItemId) return res.status(404).json({ message: 'Donat tidak ditemukan.' })
+  try {
+    await pool.query('DELETE FROM reviews WHERE user_id = $1 AND menu_item_id = $2', [req.user.id, menuItemId])
+    res.json({ message: 'Ulasan dihapus.' })
+  } catch (error) {
+    console.error('Gagal menghapus ulasan:', error)
+    res.status(500).json({ message: 'Ulasan gagal dihapus.' })
+  }
+})
 
 // ---- KERANJANG DAN WISHLIST DI AKUN ----
 // Pengunjung yang belum masuk memakai localStorage. Setelah masuk, website menggabungkan isi browser
@@ -1657,6 +1792,46 @@ function readVoucherInput(body) {
 }
 
 // GET /api/admin/vouchers: semua voucher, termasuk yang sudah berakhir dan yang dihapus.
+// GET /api/admin/reviews: 100 ulasan terbaru, termasuk yang disembunyikan, dengan nama lengkap dan email penulis.
+app.get('/api/admin/reviews', async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT reviews.id, reviews.rating, reviews.comment, reviews.is_hidden, reviews.updated_at,
+              menu_items.id AS menu_item_id, menu_items.name AS item_name, "user".name AS user_name, "user".email
+       FROM reviews
+       JOIN menu_items ON menu_items.id = reviews.menu_item_id
+       JOIN "user" ON "user".id = reviews.user_id
+       ORDER BY reviews.updated_at DESC, reviews.id DESC
+       LIMIT 100`
+    )
+    res.json({
+      reviews: result.rows.map((row) => ({
+        id: row.id, rating: row.rating, comment: row.comment, hidden: row.is_hidden, updatedAt: row.updated_at,
+        menuItemId: row.menu_item_id, itemName: row.item_name, userName: row.user_name, email: row.email,
+      })),
+    })
+  } catch (error) {
+    console.error('Gagal mengambil ulasan admin:', error)
+    res.status(500).json({ message: 'Gagal memuat ulasan.' })
+  }
+})
+
+// POST /api/admin/reviews/:id/hide dan /show: menyembunyikan atau menampilkan lagi satu ulasan.
+for (const [action, isHidden] of [['hide', true], ['show', false]]) {
+  app.post(`/api/admin/reviews/:id/${action}`, async (req, res) => {
+    const id = readMenuId(req.params.id)
+    if (!id) return res.status(404).json({ message: 'Ulasan tidak ditemukan.' })
+    try {
+      const result = await pool.query('UPDATE reviews SET is_hidden = $1 WHERE id = $2', [isHidden, id])
+      if (result.rowCount === 0) return res.status(404).json({ message: 'Ulasan tidak ditemukan.' })
+      res.json({ message: isHidden ? 'Ulasan disembunyikan.' : 'Ulasan ditampilkan lagi.' })
+    } catch (error) {
+      console.error('Gagal mengubah ulasan:', error)
+      res.status(500).json({ message: 'Ulasan gagal diubah.' })
+    }
+  })
+}
+
 app.get('/api/admin/vouchers', async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM vouchers ORDER BY is_active DESC, valid_until DESC, code')

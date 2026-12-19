@@ -725,6 +725,39 @@ export function ShopProvider({ children }) {
     }
   }, [])
 
+  // --- ULASAN ---
+  // Ulasan satu donat untuk semua pengunjung. Hasil data: { average, count, reviews }.
+  const loadReviews = useCallback(async (menuItemId) => {
+    try {
+      const response = await fetch(`${API_URL}/api/menu/${menuItemId}/reviews`)
+      const data = await response.json()
+      if (!response.ok) return { ok: false, message: data.message }
+      return { ok: true, data: data }
+    } catch (fetchError) {
+      console.error('Gagal memuat ulasan:', fetchError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server.' }
+    }
+  }, [])
+  // Ulasan akun yang sedang masuk. Hasil data: { canReview, review }.
+  const loadMyReview = (menuItemId) => apiRequest(`/api/menu/${menuItemId}/my-review`, 'GET')
+  // Setelah ulasan berubah, menu dimuat ulang supaya rata-rata bintang di kartu menu ikut berubah.
+  const saveMyReview = async (menuItemId, rating, comment) => {
+    const result = await apiRequest(`/api/menu/${menuItemId}/my-review`, 'PUT', { rating, comment })
+    if (result.ok) await loadMenu()
+    return result
+  }
+  const deleteMyReview = async (menuItemId) => {
+    const result = await apiRequest(`/api/menu/${menuItemId}/my-review`, 'DELETE')
+    if (result.ok) await loadMenu()
+    return result
+  }
+  // Admin: menyembunyikan (hidden true) atau menampilkan lagi satu ulasan.
+  const setReviewHidden = async (reviewId, hidden) => {
+    const result = await apiRequest(`/api/admin/reviews/${reviewId}/${hidden ? 'hide' : 'show'}`, 'POST')
+    if (result.ok) await loadMenu()
+    return result
+  }
+
   // Satu halaman pesanan. status berupa kode database atau 'perlu-diproses' ('' untuk semua),
   // search teks pencarian ('' kalau tidak mencari), page mulai dari 1.
   // Hasil data: { orders, page, totalPages, counts }.
@@ -906,6 +939,7 @@ export function ShopProvider({ children }) {
     user, isSessionLoading, isAddressesLoading, lastEmail, register, login, loginWithGoogle, isGoogleLoginEnabled, logout, updateProfile, requestPasswordReset, resetPassword, resendVerificationEmail, saveAddress, deleteAddress, setDefaultAddress,
     orders, isOrdersLoading, placeOrder, checkPayment, getPaymentUrl, payOrder, cancelOrder, getOrder,
     vouchers, saveVoucher, setVoucherActive,
+    loadReviews, loadMyReview, saveMyReview, deleteMyReview, setReviewHidden,
     adminGet, loadAdminOrders, loadAdminSummary, updateOrderStatus, markRefunded,
     toast, showToast,
   }
