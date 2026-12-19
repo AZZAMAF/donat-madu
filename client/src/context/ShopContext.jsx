@@ -200,6 +200,16 @@ export function ShopProvider({ children }) {
   // Email terakhir yang dipakai masuk, untuk mengisi form login otomatis.
   const [lastEmail, setLastEmail] = useLocalStorage(STORAGE_KEYS.lastEmail, '')
 
+  // true kalau server mengaktifkan login Google (GET /api/config). Tombol Google hanya tampil kalau true.
+  const [isGoogleLoginEnabled, setIsGoogleLoginEnabled] = useState(false)
+  useEffect(() => {
+    fetch(`${API_URL}/api/config`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((config) => setIsGoogleLoginEnabled(Boolean(config?.googleLogin)))
+      // Server mati: tombol Google tidak ditampilkan.
+      .catch(() => setIsGoogleLoginEnabled(false))
+  }, [])
+
   // Akun yang dipakai semua halaman: data dari server ditambah alamat tersimpannya.
   let user = null
   if (account) {
@@ -254,7 +264,18 @@ export function ShopProvider({ children }) {
         // data bernilai null kalau belum login.
         const { data } = await authClient.getSession()
         if (data) {
-          setAccount(data.user)
+          // Cara masuk akun ini: 'google' kalau hanya terhubung dengan Google, selain itu 'email'.
+          // Dipakai halaman profil untuk menulis "Masuk dengan Google".
+          // Kalau daftar akun gagal dibaca, pengguna tetap dianggap masuk, hanya tulisannya 'email'.
+          let provider = 'email'
+          try {
+            const { data: linkedAccounts } = await authClient.listAccounts()
+            const providers = (linkedAccounts || []).map((item) => item.providerId)
+            if (providers.includes('google') && !providers.includes('credential')) provider = 'google'
+          } catch (accountsError) {
+            console.error('Gagal membaca cara masuk akun:', accountsError)
+          }
+          setAccount({ ...data.user, provider: provider })
         }
       } catch (sessionError) {
         // Masuk ke sini kalau server mati. Pengunjung dianggap belum login.
@@ -324,6 +345,25 @@ export function ShopProvider({ children }) {
       return { ok: true, role: data.user.role }
     } catch (networkError) {
       console.error('Gagal masuk:', networkError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
+
+  // Masuk dengan Google: browser pindah ke halaman login Google, lalu kembali ke redirect di website ini.
+  // Akun baru dibuat otomatis saat pertama kali masuk. Kalau gagal atau dibatalkan, kembali ke /login?error=google.
+  const loginWithGoogle = async (redirect = '/profil') => {
+    try {
+      const { error: authError } = await authClient.signIn.social({
+        provider: 'google',
+        callbackURL: window.location.origin + redirect,
+        errorCallbackURL: window.location.origin + '/login?error=google',
+      })
+      if (authError) {
+        return { ok: false, message: 'Login Google gagal. Coba lagi.' }
+      }
+      return { ok: true }
+    } catch (networkError) {
+      console.error('Gagal masuk dengan Google:', networkError)
       return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
     }
   }
@@ -681,7 +721,7 @@ export function ShopProvider({ children }) {
     cart, isCartOpen, setIsCartOpen, addToCart, removeFromCart, changeQty, clearCart, totalQty,
     voucherCode, setVoucherCode,
     wishlist, isWishlisted, toggleWishlist,
-    user, isSessionLoading, isAddressesLoading, lastEmail, register, login, logout, updateProfile, requestPasswordReset, resetPassword, resendVerificationEmail, saveAddress, deleteAddress, setDefaultAddress,
+    user, isSessionLoading, isAddressesLoading, lastEmail, register, login, loginWithGoogle, isGoogleLoginEnabled, logout, updateProfile, requestPasswordReset, resetPassword, resendVerificationEmail, saveAddress, deleteAddress, setDefaultAddress,
     orders, isOrdersLoading, placeOrder, checkPayment, getPaymentUrl, payOrder, cancelOrder, getOrder,
     adminGet, loadAdminOrders, loadAdminSummary, updateOrderStatus, markRefunded,
     toast, showToast,

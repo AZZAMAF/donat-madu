@@ -84,6 +84,8 @@ export async function startServer(extraEnv = {}) {
       ORDER_RATE_LIMIT: '100000', WRITE_RATE_LIMIT: '100000',
       // Email tes tidak boleh terkirim sungguhan, walaupun SMTP diisi di .env.
       SMTP_HOST: '',
+      // Login Google mati, kecuali file tes menyalakannya lewat extraEnv.
+      GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '',
       ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -388,3 +388,9 @@ describe('batas percobaan masuk', () => {
     assert.deepEqual(statuses, [401, 401, 401, 429])
   })
 })
+
+test('GET /api/config: login Google mati kalau GOOGLE_CLIENT_ID kosong', async () => {
+  const response = await request('GET', '/api/config')
+  assert.equal(response.status, 200)
+  assert.equal(response.body.googleLogin, false)
+})

@@ -2,7 +2,7 @@ import express from 'express'
 import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
-import { auth } from './auth.js'
+import { auth, GOOGLE_LOGIN_ENABLED } from './auth.js'
 import { CLIENT_URL, ORDER_RATE_LIMIT, PAYMENT_DEADLINE_HOURS, TRUST_PROXY, WRITE_RATE_LIMIT } from './config.js'
 import { deleteOldRateLimits, PostgresStore } from './rate-limit-store.js'
 import { notifyBuyer } from './notifications.js'
@@ -235,6 +235,11 @@ async function requireAdmin(req, res, next) {
     res.status(500).json({ message: 'Gagal memeriksa akun. Coba lagi.' })
   }
 }
+
+// GET /api/config: pengaturan yang perlu diketahui website, contohnya apakah tombol login Google ditampilkan.
+app.get('/api/config', (req, res) => {
+  res.json({ googleLogin: GOOGLE_LOGIN_ENABLED })
+})
 
 // GET /api/menu: mengirim semua kategori dan donat untuk halaman toko.
 app.get('/api/menu', async (req, res) => {
