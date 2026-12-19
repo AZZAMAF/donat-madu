@@ -20,6 +20,16 @@ const PORT = process.env.PORT || 3001
 // credentials: true mengizinkan browser ikut mengirim cookie login.
 app.use(cors({ origin: CLIENT_URL, credentials: true }))
 
+// Header keamanan untuk semua jawaban: browser tidak menebak jenis file, website tidak boleh dibuka di dalam
+// iframe situs lain (mencegah tombol dibajak lewat halaman palsu), dan alamat lengkap tidak dikirim ke situs lain.
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('X-Frame-Options', 'DENY')
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'")
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+  next()
+})
+
 // req.ip berisi IP asli pengunjung. Tanpa proxy (TRUST_PROXY kosong) isinya IP koneksi,
 // dan header X-Forwarded-For dari browser diabaikan. Dengan proxy, IP dibaca dari header yang ditulis proxy.
 // Dipakai oleh express-rate-limit dan, lewat header di bawah, oleh Better Auth.
@@ -2112,7 +2122,9 @@ if (CLIENT_DIST) {
   app.use('/assets', express.static(path.join(CLIENT_DIST, 'assets'), { immutable: true, maxAge: '1y' }))
   app.use(express.static(CLIENT_DIST, { index: false }))
   // Alamat lain (/menu/3, /profil, ...) dijawab index.html, lalu React Router yang memilih halamannya.
+  // Alamat yang berbentuk file (ada titik, contoh /images/salah.png) tetap 404, supaya gambar rusak tidak terlihat seperti halaman.
   app.get('/{*path}', (req, res) => {
+    if (path.extname(req.path)) return res.status(404).end()
     res.setHeader('Cache-Control', 'no-cache')
     res.sendFile(path.join(CLIENT_DIST, 'index.html'))
   })

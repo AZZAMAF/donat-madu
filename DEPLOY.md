@@ -72,7 +72,7 @@ Data database ada di volume Docker `db-data`, jadi tidak hilang saat container d
 
 ## Sebelum menerima pembeli sungguhan
 
-- Pembayaran: isi `PAYMENT_GATEWAY=midtrans` dan `MIDTRANS_SERVER_KEY`. Di dashboard Midtrans, isi Payment Notification URL dengan `https://DOMAIN_KAMU/api/payments/callback`.
+- Pembayaran: `PAYMENT_GATEWAY=midtrans` dan `MIDTRANS_SERVER_KEY` wajib diisi. Di Docker (production) server menolak menyala dengan pembayaran simulasi, kecuali `ALLOW_PAYMENT_SIMULATION=true`, karena di simulasi pembeli bisa menandai pesanan lunas tanpa membayar. Di dashboard Midtrans, isi Payment Notification URL dengan `https://DOMAIN_KAMU/api/payments/callback`.
 - Email: isi `SMTP_*` dan `MAIL_FROM`, supaya email lupa password dan kabar pesanan benar-benar terkirim.
 - Login Google (opsional): isi `GOOGLE_CLIENT_ID` dan `GOOGLE_CLIENT_SECRET`, dan daftarkan `https://DOMAIN_KAMU/api/auth/callback/google` di Google Cloud Console.
 

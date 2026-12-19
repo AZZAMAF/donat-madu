@@ -19,6 +19,8 @@ export default function VoucherInput({ subtotal }) {
   // Kapan jalan: saat voucher terpasang tidak ada di daftar toko. Arti [voucherCode, isAppliedMissing]:
   // dicek ulang hanya kalau kodenya berganti atau daftar voucher berubah.
   useEffect(() => {
+    // Status kode sebelumnya dibuang dulu, supaya pesannya tidak terbawa ke kode lain.
+    setAppliedStatus(null)
     if (!isAppliedMissing) return
     let ignore = false
     fetchVoucherStatus(voucherCode).then((result) => { if (!ignore) setAppliedStatus(result) })
