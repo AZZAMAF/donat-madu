@@ -4,6 +4,7 @@ import MainLayout from './layouts/MainLayout'
 import AdminPage from './pages/AdminPage'
 import CartPage from './pages/CartPage'
 import CheckoutPage from './pages/CheckoutPage'
+import ForgotPasswordPage from './pages/ForgotPasswordPage'
 import HomePage from './pages/HomePage'
 import LoginPage from './pages/LoginPage'
 import NotFoundPage from './pages/NotFoundPage'
@@ -12,6 +13,7 @@ import PaymentPage from './pages/PaymentPage'
 import ProductDetailPage from './pages/ProductDetailPage'
 import ProfilePage from './pages/ProfilePage'
 import PromoPage from './pages/PromoPage'
+import ResetPasswordPage from './pages/ResetPasswordPage'
 import WishlistPage from './pages/WishlistPage'
 
 // Peta semua halaman. Header, footer, dan notifikasi ada di MainLayout
@@ -37,6 +39,8 @@ export default function App() {
         <Route path="/pesanan-berhasil/:orderId" element={isSessionLoading || isOrdersLoading ? loadingText : <OrderSuccessPage />} />
         <Route path="/wishlist" element={<WishlistPage />} />
         <Route path="/login" element={isSessionLoading ? loadingText : <LoginPage />} />
+        <Route path="/lupa-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/profil" element={isSessionLoading ? loadingText : <ProfilePage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

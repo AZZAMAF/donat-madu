@@ -13,6 +13,15 @@ export function isVoucherActive(voucher, now = new Date()) {
   return today <= voucher.validUntil
 }
 
+// Slide promo yang vouchernya masih ada dan masih berlaku. Slide dengan kode yang tidak ada di daftar
+// voucher ikut disembunyikan, supaya pembeli tidak menyalin kode yang pasti ditolak server.
+export function getActivePromoSlides(slides, vouchers, now = new Date()) {
+  return slides.filter((slide) => {
+    const voucher = vouchers.find((v) => v.code === slide.code)
+    return voucher !== undefined && isVoucherActive(voucher, now)
+  })
+}
+
 // Cek apakah voucher boleh dipakai untuk subtotal tertentu.
 export function checkVoucher(code, subtotal) {
   const voucher = findVoucher(code)
@@ -95,6 +104,9 @@ export function toClientOrder(row) {
     status: FULFILLMENT_TEXT[row.fulfillment_status] ?? FULFILLMENT_TEXT.menunggu,
     // Status pembayaran asli dari database: pending, paid, expired, failed, atau cancelled.
     paymentStatus: row.status,
+    // Catatan refund untuk pesanan batal yang uangnya sudah diterima: null, 'perlu', atau 'selesai'.
+    refundStatus: row.refund_status ?? null,
+    refundedAt: row.refunded_at ?? null,
     createdAt: row.created_at,
   }
 }
@@ -109,7 +121,15 @@ export const PAYMENT_STATUS_TEXT = {
 }
 
 // Tulisan status yang dilihat pelanggan di halaman sukses dan riwayat pesanan.
+// Tulisan untuk catatan refund. Kodenya harus sama dengan refund_status di server/schema.sql.
+export const REFUND_TEXT = {
+  perlu: 'Menunggu Refund',
+  selesai: 'Dana Dikembalikan',
+}
+
 export function getOrderStatusText(order) {
+  // Pesanan batal yang uangnya sudah diterima toko: pembeli perlu tahu uangnya sudah kembali atau belum.
+  if (order.status === 'Dibatalkan' && REFUND_TEXT[order.refundStatus]) return REFUND_TEXT[order.refundStatus]
   // COD dibayar di tempat, jadi tidak punya status pembayaran.
   if (order.payment === 'cod') return order.status
   // Pesanan yang dibatalkan otomatis karena tidak dibayar tepat waktu atau pembayarannya gagal

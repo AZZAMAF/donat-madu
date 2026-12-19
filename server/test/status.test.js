@@ -2,7 +2,7 @@
 // Tidak butuh server atau database. Jalankan: scripts/cek.sh status
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { canCancelOrder, canPayOrder, getOrderStatusText, toClientOrder } from '../../client/src/utils/order.js'
+import { canCancelOrder, canPayOrder, getActivePromoSlides, getOrderStatusText, toClientOrder } from '../../client/src/utils/order.js'
 
 // Satu baris pesanan seperti yang dikirim server. Kolom bisa ditimpa lewat changes.
 function serverRow(changes = {}) {
@@ -36,6 +36,10 @@ test('tulisan status mengikuti status bayar dan status dari admin', () => {
     [{ status: 'cancelled', fulfillment_status: 'dibatalkan' }, 'Dibatalkan'],
     // Pesanan lunas yang dibatalkan admin: uangnya dikembalikan, jadi yang tampil "Dibatalkan".
     [{ status: 'paid', fulfillment_status: 'dibatalkan' }, 'Dibatalkan'],
+    // Pesanan batal yang uangnya sudah diterima menunjukkan kabar refund-nya.
+    [{ status: 'paid', fulfillment_status: 'dibatalkan', refund_status: 'perlu' }, 'Menunggu Refund'],
+    [{ status: 'paid', fulfillment_status: 'dibatalkan', refund_status: 'selesai' }, 'Dana Dikembalikan'],
+    [{ payment_method: 'cod', fulfillment_status: 'dibatalkan', refund_status: 'perlu' }, 'Menunggu Refund'],
     [{ payment_method: 'cod' }, 'Menunggu Konfirmasi'],
     [{ payment_method: 'cod', fulfillment_status: 'selesai' }, 'Selesai'],
   ]
@@ -52,4 +56,13 @@ test('tombol bayar dan batal hanya untuk pesanan yang belum dibayar dan belum di
   assert.equal(canPayOrder(order({ payment_method: 'cod' })), false)
   assert.equal(canCancelOrder(order({ payment_method: 'cod' })), true)
   assert.equal(canCancelOrder(order({ payment_method: 'cod', fulfillment_status: 'diproses' })), false)
+})
+
+test('slide promo hanya menampilkan voucher yang masih berlaku', () => {
+  const slides = [{ code: 'HONEY15' }, { code: 'KODELAMA' }, { code: 'TIDAKADA' }]
+  const vouchers = [{ code: 'HONEY15', validUntil: '2026-12-31' }, { code: 'KODELAMA', validUntil: '2026-12-18' }]
+  // 19 Desember pukul 00.30 WIB masih 18 Desember di UTC, jadi tanggalnya harus dihitung dengan jam Jakarta.
+  const now = new Date('2026-12-18T17:30:00Z')
+  assert.deepEqual(getActivePromoSlides(slides, vouchers, now).map((slide) => slide.code), ['HONEY15'])
+  assert.deepEqual(getActivePromoSlides(slides, vouchers, new Date('2027-01-01T00:00:00+07:00')), [])
 })

@@ -81,6 +81,18 @@ psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON
 psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-addresses.sql
 ```
 
+**Database lama yang dibuat sebelum ada catatan refund** cukup menjalankan `add-refund.sql` sekali. File ini menambah kolom `orders.refund_status` dan `orders.refunded_at`. Pesanan online lunas yang sudah dibatalkan ditandai "Menunggu Refund", supaya admin mengeceknya.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-refund.sql
+```
+
+**Database lama yang dibuat sebelum hitungan batas request disimpan di database** perlu menjalankan `add-rate-limit.sql` sekali. Tanpa tabel ini, batas percobaan masuk dan daftar tidak bisa dihitung. File ini aman dijalankan berkali-kali.
+
+```bash
+psql "postgresql://donat_user:PASSWORD_KAMU@localhost:5432/donat_madu_dev" -v ON_ERROR_STOP=1 -f add-rate-limit.sql
+```
+
 **Semua database** sebaiknya menjalankan `add-indexes.sql`, supaya daftar pesanan tetap cepat saat pesanannya sudah banyak. File ini aman dijalankan berkali-kali.
 
 ```bash
@@ -142,6 +154,8 @@ scripts/cek.sh --list         # daftar nama tes
 
 `ui-admin` menguji dashboard admin di browser sungguhan. Tes ini menyalakan Vite di port 5199 dan butuh Google Chrome atau Chromium (atur `CHROME_PATH` kalau lokasinya berbeda). Kalau browser tidak ditemukan, tes ini dilewati.
 
+`ui-pembeli` menguji alur pembeli di browser: checkout transfer sampai lunas, checkout COD lalu dibatalkan dari profil, dan ubah data diri. Tes ini menyalakan Vite di port 5198, dengan syarat browser yang sama seperti `ui-admin`.
+
 **Pencarian pesanan lebih cepat dengan `pg_trgm`.** `add-indexes.sql` membuat index pencarian kalau extension `pg_trgm` tersedia (paket `postgresql-contrib`, contohnya `sudo dnf install postgresql-contrib`). Tanpa paket itu, file tetap berjalan dan pencarian tetap bekerja, hanya lebih lambat saat pesanan sudah puluhan ribu.
 
 Nama database diambil dari `DATABASE_URL` di `.env`, dengan nama database diganti menjadi `donat_madu_test`. Kalau alamatnya berbeda, isi `TEST_DATABASE_URL`. Tes menolak jalan kalau nama databasenya tidak berakhiran `_test`, karena tes membuat dan menghapus data. Yang dihapus hanya data buatan tes sendiri.
@@ -179,6 +193,16 @@ POST /api/orders                 server/server.js   auth.api.getSession()
 - **Kenapa cookie, bukan `localStorage`?** Cookie-nya `HttpOnly`, jadi tidak bisa dibaca JavaScript. Kalau ada script jahat di halaman, token login tidak bisa dicuri lewat script itu.
 - **Kenapa cookie dari port 3001 bisa dipakai di port 5173?** Browser tidak menghitung port saat menentukan situs, jadi keduanya dianggap satu situs. Server juga harus mengizinkannya lewat `credentials: true` di CORS, dan `fetch` memakai `credentials: 'include'`.
 
+## Email (lupa password, verifikasi, kabar pesanan)
+
+Semua email dikirim lewat `server/mailer.js`. Isinya teks biasa, tanpa gambar.
+
+- **Lupa password:** tautan "Lupa password?" di halaman masuk membuka `/lupa-password`. Link di email berlaku 1 jam, hanya bisa dipakai sekali, dan membuka `/reset-password`. Setelah password diganti, semua session lama akun itu ikut keluar. Jawaban server selalu sama, email terdaftar atau tidak, supaya orang tidak bisa mencari tahu email mana yang punya akun.
+- **Verifikasi email:** link dikirim saat daftar, dan bisa dikirim ulang dari halaman profil. Akun tetap bisa dipakai sebelum diverifikasi, karena akun lama dibuat sebelum ada verifikasi.
+- **Kabar pesanan** (`server/notifications.js`): pembeli dapat email saat pembayaran diterima, gagal, atau kedaluwarsa, saat admin mengubah status pesanan, saat pesanan dibatalkan admin, dan saat refund selesai. Email yang gagal terkirim hanya dicatat di terminal, jadi perubahan pesanannya tetap tersimpan.
+
+Kalau `SMTP_HOST` di `.env` kosong, email **tidak dikirim**. Isinya dicetak di terminal server dalam baris yang diawali `[EMAIL]`, jadi link reset dan verifikasi bisa disalin dari situ saat mencoba di laptop. Untuk mengirim sungguhan, isi `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, dan `MAIL_FROM` (contoh untuk Gmail ada di `.env.example`).
+
 ## Alur checkout
 
 ```
@@ -202,15 +226,20 @@ Tabel orders + order_items       PostgreSQL, status 'pending'
         +-- transfer / QRIS ->   Halaman bayar, lihat "Alur pembayaran"
 ```
 
-## Alur pembayaran (simulasi)
+## Alur pembayaran
 
-**Pembayaran di project ini adalah simulasi. Tidak ada uang sungguhan.** Awalnya direncanakan memakai mode sandbox Midtrans atau Xendit, tapi akunnya tidak bisa diverifikasi. Jadi dibuat payment gateway palsu dengan alur yang sama seperti gateway asli.
+Ada dua payment gateway, dipilih lewat `PAYMENT_GATEWAY` di `server/.env`. `server/payment-gateway.js` memuat salah satunya:
+
+- **Simulasi** (bawaan, `PAYMENT_GATEWAY` kosong): `server/payment-simulasi.js`. Tidak ada uang sungguhan. Dipakai di laptop dan tes otomatis.
+- **Midtrans Snap** (`PAYMENT_GATEWAY=midtrans`): `server/payment-midtrans.js`. Lihat "Memakai Midtrans" di bawah.
+
+Diagram di bawah memakai gateway simulasi. Dengan Midtrans, halaman `/bayar` diganti halaman bayar Midtrans, dan callback dikirim Midtrans sendiri.
 
 ```
 Checkout dengan transfer / QRIS  client/src/pages/CheckoutPage.jsx   submit()
         |
         v
-POST /api/orders/:orderCode/pay  server/server.js -> createPayment() di server/payment-gateway.js
+POST /api/orders/:orderCode/pay  server/server.js -> createPayment() di server/payment-simulasi.js
   jumlah diambil dari tabel orders -> simpan ke fake_payments -> kirim payment_url
         |
         v
@@ -218,7 +247,7 @@ Halaman /bayar/:paymentId        client/src/pages/PaymentPage.jsx
   "Bayar (simulasi berhasil)" / "Gagal (simulasi)" / "Batal"
         |                        (Batal: pesanan tetap pending, bisa dibayar lagi lewat "Bayar sekarang")
         v
-Gateway palsu                    simulatePayment() di server/payment-gateway.js
+Gateway palsu                    simulatePayment() di server/payment-simulasi.js
   ubah status di fake_payments -> kirim callback dengan token rahasia
         |
         v
@@ -240,16 +269,28 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | `expired` | Kedaluwarsa | Tidak dibayar dalam 24 jam sejak pesanan dibuat. Pesanan otomatis dibatalkan |
 | `cancelled` | Dibatalkan | Dibatalkan pembeli atau admin sebelum dibayar, link bayarnya ikut mati |
 
+Kalau pesanan yang sudah batal atau kedaluwarsa ternyata tetap dibayar (bisa terjadi di Midtrans, lihat di bawah), callback mencatatnya "perlu refund", jadi pesanan itu muncul di filter "Perlu refund" dashboard admin.
+
 - **Kenapa status dicek ulang setelah callback?** Isi callback bisa dipalsukan. Yang dipercaya hanya jawaban gateway saat server bertanya sendiri.
 - **Kenapa membuka halaman sukses tidak membuat pesanan lunas?** Siapa pun bisa mengetik alamatnya. Statusnya selalu dibaca dari server.
 - **Kenapa `fake_payments` terpisah dari `orders`?** Pada gateway asli, data pembayaran ada di server milik gateway.
 
-### Mengganti ke gateway asli
+### Memakai Midtrans
 
-1. Ganti isi fungsi di `server/payment-gateway.js` dengan request ke gateway (Midtrans, Xendit, atau Duitku), tanpa mengubah nama dan bentuk hasilnya: `createPayment`, `getPaymentStatus`, `cancelPayment`, dan `verifyCallback`. Key-nya disimpan di `server/.env`.
-2. Ubah nama status dari gateway ke status di tabel atas, di dalam `getPaymentStatus`.
-3. Daftarkan alamat `/api/payments/callback` di dashboard gateway. Alamatnya harus bisa dibuka dari internet, jadi saat di laptop butuh alat seperti ngrok.
-4. Hapus bagian khusus simulasi yang sudah tidak dipakai: fungsi `simulatePayment`, dua route di bawah tulisan "KHUSUS SIMULASI" di `server.js`, halaman `PaymentPage.jsx`, dan tabel `fake_payments`.
+1. Daftar di [dashboard Midtrans](https://dashboard.midtrans.com). Untuk mencoba, pakai mode **Sandbox**: uangnya tidak sungguhan.
+2. Salin **Server Key** dari Settings > Access Keys ke `server/.env`, lalu isi `PAYMENT_GATEWAY=midtrans`. Untuk toko yang sudah jalan, tambahkan `MIDTRANS_IS_PRODUCTION=true` dan pakai Server Key production.
+3. Di Settings > Payment > Notification URL, isi `https://ALAMAT_SERVER/api/payments/callback`. Alamatnya harus bisa dibuka dari internet, jadi saat di laptop butuh alat seperti ngrok. Tanpa ini, pesanan tetap lunas saat pembeli kembali ke halaman pesanan, karena halaman itu menanyakan statusnya ke Midtrans.
+4. Restart server. Tombol bayar sekarang membuka halaman Snap Midtrans. Pembayaran sandbox dicoba lewat [simulator Midtrans](https://simulator.sandbox.midtrans.com).
+
+Yang perlu diketahui:
+
+- Pilihan "Transfer" di checkout membuka virtual account bank (BCA, BNI, BRI, Permata, Mandiri). Pilihan "QRIS" membuka QRIS, GoPay, dan ShopeePay.
+- Nomor pesanan dipakai sebagai `order_id` di Midtrans. Batas bayar di Snap sama dengan batas 24 jam sejak pesanan dibuat.
+- Notifikasi dicek lewat `signature_key`, lalu statusnya tetap ditanyakan lagi ke API Midtrans.
+- Pembayaran kartu yang ditandai `challenge` oleh Midtrans belum dianggap lunas sampai diterima di dashboard Midtrans.
+- Halaman Snap yang sudah dibuka tidak bisa ditutup lewat API kalau pembeli belum memilih cara bayar. Kalau pembeli membatalkan pesanan lalu tetap membayar lewat halaman itu, pesanannya dicatat "perlu refund".
+- Halaman `/bayar` dan tabel `fake_payments` hanya dipakai gateway simulasi. Saat memakai Midtrans, route simulasinya menjawab 404.
+- `server/test/midtrans.test.js` mengetes semua alur ini dengan server Midtrans palsu, jadi tidak butuh akun Midtrans.
 
 ## Tabel
 
@@ -313,7 +354,7 @@ Alamat `/api/auth/...` disediakan Better Auth. Library ini juga punya alamat baw
 
 Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersimpan di database. Yang masih di `localStorage` hanya keranjang, wishlist, dan voucher yang dipilih.
 
-- Belum ada lupa password, verifikasi email, dan login Google. Tombol Google hanya menampilkan pesan.
+- Belum ada login Google. Tombol Google hanya menampilkan pesan.
 - Pembayaran hanya simulasi.
 - Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya harus dikembalikan toko secara manual.
 - Pesanan yang sudah dibatalkan tidak bisa diubah ke status lain lagi.
@@ -323,7 +364,8 @@ Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersim
 - Pesanan online yang tidak dibayar dalam 24 jam sejak dibuat, atau yang pembayarannya gagal, otomatis dibatalkan. Batasnya diatur di `PAYMENT_DEADLINE_HOURS` (`server/config.js`). Pengecekannya berjalan saat server menyala, setiap 10 menit, dan saat daftar pesanan atau halaman bayar dibuka. Pesanan COD tidak ikut dibatalkan.
 - Pesanan online baru bisa diubah ke Diproses, Dikirim, atau Selesai setelah lunas. COD bisa langsung diproses.
 - "Pendapatan" di dashboard hanya menghitung pesanan online yang lunas dan COD yang sudah Selesai.
-- Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Dua angka terakhir bisa diubah lewat `ORDER_RATE_LIMIT` dan `WRITE_RATE_LIMIT` di `.env` (tes otomatis menaikkannya). Hitungannya disimpan di memori server, jadi ulang dari nol saat server di-restart.
+- Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Dua angka terakhir bisa diubah lewat `ORDER_RATE_LIMIT` dan `WRITE_RATE_LIMIT` di `.env` (tes otomatis menaikkannya). Hitungannya disimpan di database (tabel `rate_limits` dan `"rateLimit"`), jadi tidak ulang dari nol saat server di-restart.
+- IP pengunjung dibaca dari koneksi langsung, dan header `X-Forwarded-For` dari browser diabaikan. Kalau server dipasang di belakang proxy (Nginx, hosting), isi `TRUST_PROXY` di `.env` dengan jumlah proxy-nya (biasanya `1`). Jangan isi `TRUST_PROXY` kalau server bisa diakses langsung dari internet, karena header itu bisa dipalsukan untuk mengakali batas request.
 
 ## Halaman
 
@@ -340,6 +382,8 @@ Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersim
 | 9 | Profil & Riwayat Pesanan | `/profil` |
 | 10 | Admin Dashboard | `/admin` |
 | 11 | Pembayaran (simulasi) | `/bayar/:paymentId` |
+| 12 | Lupa Password | `/lupa-password` |
+| 13 | Buat Password Baru (dari link email) | `/reset-password` |
 
 Bonus: halaman 404 untuk route yang tidak ada.
 

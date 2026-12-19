@@ -105,6 +105,9 @@ export default function LoginPage() {
             )}
             <Field label="Email"><input type="email" value={form.email} onChange={update('email')} className={inputClass} autoComplete="email" /></Field>
             <Field label="Password"><PasswordInput value={form.password} onChange={update('password')} className={inputClass} autoComplete={mode === 'masuk' ? 'current-password' : 'new-password'} /></Field>
+            {mode === 'masuk' && (
+              <Link to="/lupa-password" className="-mt-2 self-end text-sm font-semibold text-secondary hover:underline">Lupa password?</Link>
+            )}
             {mode === 'daftar' && (
               <Field label="Ulangi password"><PasswordInput value={form.confirm} onChange={update('confirm')} className={inputClass} autoComplete="new-password" /></Field>
             )}

@@ -17,6 +17,13 @@ function getMessage(order) {
   if (status === 'Dibatalkan') {
     return 'Pesanan ini tidak akan diproses. Kamu bisa pesan lagi kapan saja.'
   }
+  // Pesanan batal yang uangnya sudah diterima toko (lihat REFUND_TEXT di utils/order.js).
+  if (status === 'Menunggu Refund') {
+    return `Pesanan ini dibatalkan. Uangmu sedang dikembalikan, admin akan menghubungi lewat WhatsApp ${order.customer.phone}.`
+  }
+  if (status === 'Dana Dikembalikan') {
+    return 'Pesanan ini dibatalkan dan uangmu sudah dikembalikan. Kamu bisa pesan lagi kapan saja.'
+  }
   if (status === 'Menunggu Pembayaran') {
     return 'Pesananmu sudah kami terima dan sedang menunggu pembayaran.'
   }
@@ -36,7 +43,7 @@ function getMessage(order) {
 function getTitle(order) {
   const status = getOrderStatusText(order)
 
-  if (status === 'Dibatalkan') return 'Pesanan Dibatalkan'
+  if (status === 'Dibatalkan' || status === 'Menunggu Refund' || status === 'Dana Dikembalikan') return 'Pesanan Dibatalkan'
   if (status === 'Menunggu Pembayaran') return 'Menunggu Pembayaran'
   if (status === 'Gagal') return 'Pembayaran Gagal'
   if (status === 'Kedaluwarsa') return 'Pembayaran Kedaluwarsa'

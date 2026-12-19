@@ -115,6 +115,35 @@ describe('produk', () => {
     })
     assert.equal(order.status, 400)
   })
+
+  test('produk yang dihapus bisa dikembalikan admin', async () => {
+    const menu = await request('GET', '/api/menu')
+    const created = await request('POST', '/api/admin/menu', {
+      user: admin,
+      body: { name: 'Donat Kembali', description: '', price: 9000, category: menu.body.categories[1], image: '/images/menu-2.jpg' },
+    })
+    rememberMenuItem(created.body.id)
+    const id = created.body.id
+
+    // Produk yang masih tampil tidak bisa "dikembalikan".
+    const notDeleted = await request('POST', `/api/admin/menu/${id}/restore`, { user: admin })
+    assert.equal(notDeleted.status, 404)
+
+    await request('DELETE', `/api/admin/menu/${id}`, { user: admin })
+    const deletedList = await request('GET', '/api/admin/deleted-menu', { user: admin })
+    assert.equal(deletedList.status, 200)
+    assert.ok(deletedList.body.items.some((item) => item.id === id && item.name === 'Donat Kembali'))
+
+    const buyerTry = await request('POST', `/api/admin/menu/${id}/restore`, { user: buyer })
+    assert.equal(buyerTry.status, 403)
+
+    const restored = await request('POST', `/api/admin/menu/${id}/restore`, { user: admin })
+    assert.equal(restored.status, 200)
+    const menuAfter = await request('GET', '/api/menu')
+    assert.ok(menuAfter.body.items.some((item) => item.id === id))
+    const deletedAfter = await request('GET', '/api/admin/deleted-menu', { user: admin })
+    assert.ok(!deletedAfter.body.items.some((item) => item.id === id))
+  })
 })
 
 describe('status pesanan', () => {
@@ -176,6 +205,64 @@ describe('status pesanan', () => {
     assert.equal(cancel.status, 200)
     const saved = await pool.query('SELECT status, fulfillment_status FROM orders WHERE order_code = $1', [orderCode])
     assert.deepEqual(saved.rows[0], { status: 'cancelled', fulfillment_status: 'dibatalkan' })
+  })
+})
+
+describe('refund', () => {
+  // Admin menandai uang pesanan yang batal sudah dikembalikan.
+  function markRefunded(orderCode, user = admin) {
+    return request('POST', `/api/admin/orders/${orderCode}/refund`, { user: user })
+  }
+
+  test('pesanan lunas yang dibatalkan admin tercatat perlu refund', async () => {
+    const orderCode = await placeOrder(buyer, 'qris')
+    await payOrder(buyer, orderCode)
+    const cancel = await setStatus(orderCode, 'dibatalkan')
+    assert.equal(cancel.status, 200)
+    assert.equal(cancel.body.order.status, 'paid')
+    assert.equal(cancel.body.order.refund_status, 'perlu')
+
+    // Muncul di filter "perlu-refund" dan dihitung di angka tombolnya.
+    const list = await request('GET', '/api/admin/orders?status=perlu-refund&q=' + orderCode, { user: admin })
+    assert.equal(list.status, 200)
+    assert.deepEqual(list.body.orders.map((order) => order.order_code), [orderCode])
+    assert.equal(list.body.counts['perlu-refund'], 1)
+  })
+
+  test('COD yang sudah selesai lalu dibatalkan juga perlu refund', async () => {
+    const orderCode = await placeOrder(buyer, 'cod')
+    await setStatus(orderCode, 'selesai')
+    const cancel = await setStatus(orderCode, 'dibatalkan')
+    assert.equal(cancel.body.order.refund_status, 'perlu')
+  })
+
+  test('pesanan yang belum dibayar tidak perlu refund', async () => {
+    for (const method of ['cod', 'transfer']) {
+      const orderCode = await placeOrder(buyer, method)
+      const cancel = await setStatus(orderCode, 'dibatalkan')
+      assert.equal(cancel.body.order.refund_status, null, method)
+      const refund = await markRefunded(orderCode)
+      assert.equal(refund.status, 400, method)
+    }
+  })
+
+  test('admin menandai refund selesai, dan hanya sekali', async () => {
+    const orderCode = await placeOrder(buyer, 'transfer')
+    await payOrder(buyer, orderCode)
+    await setStatus(orderCode, 'dibatalkan')
+
+    const buyerTry = await markRefunded(orderCode, buyer)
+    assert.equal(buyerTry.status, 403)
+
+    const refund = await markRefunded(orderCode)
+    assert.equal(refund.status, 200, JSON.stringify(refund.body))
+    assert.equal(refund.body.order.refund_status, 'selesai')
+    assert.ok(refund.body.order.refunded_at)
+
+    const again = await markRefunded(orderCode)
+    assert.equal(again.status, 400)
+    const missing = await markRefunded('MD-TIDAKADA')
+    assert.equal(missing.status, 404)
   })
 })
 

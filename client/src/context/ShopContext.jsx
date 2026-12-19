@@ -116,6 +116,13 @@ export function ShopProvider({ children }) {
     return result
   }
 
+  // Admin mengembalikan produk yang sudah dihapus, supaya tampil lagi di toko.
+  const restoreProduct = async (id) => {
+    const result = await adminRequest(`/menu/${id}/restore`, 'POST')
+    if (result.ok) await loadMenu()
+    return result
+  }
+
   // --- TOAST (notifikasi kecil) ---
   // Notifikasi yang sedang tampil. null artinya tidak ada.
   const [toast, setToast] = useState(null)
@@ -269,6 +276,8 @@ export function ShopProvider({ children }) {
         email: email.trim(),
         phone: phone.trim(),
         password: password,
+        // Link verifikasi di email membuka halaman profil setelah email terverifikasi.
+        callbackURL: window.location.origin + '/profil?verifikasi=berhasil',
       })
       if (authError) {
         // Pesan dari Better Auth berbahasa Inggris, jadi kita tulis sendiri berdasarkan kodenya.
@@ -348,6 +357,66 @@ export function ShopProvider({ children }) {
       return { ok: true }
     } catch (networkError) {
       console.error('Gagal menyimpan data diri:', networkError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
+
+  // Lupa password: meminta link reset dikirim ke email. Jawabannya selalu sama, terdaftar atau tidak,
+  // supaya orang tidak bisa mencari tahu email mana yang punya akun.
+  // Link di email membuka /reset-password?token=... di website ini.
+  const requestPasswordReset = async (email) => {
+    try {
+      const { error: authError } = await authClient.requestPasswordReset({
+        email: email.trim(),
+        redirectTo: window.location.origin + '/reset-password',
+      })
+      if (authError) {
+        if (authError.status === 429) {
+          return { ok: false, message: 'Terlalu banyak permintaan. Tunggu sebentar, lalu coba lagi.' }
+        }
+        return { ok: false, message: 'Permintaan gagal. Coba lagi.' }
+      }
+      return { ok: true }
+    } catch (networkError) {
+      console.error('Gagal meminta reset password:', networkError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
+
+  // Menyimpan password baru dengan token dari link email. Semua session lama ikut keluar (lihat auth.js).
+  const resetPassword = async (token, newPassword) => {
+    try {
+      const { error: authError } = await authClient.resetPassword({ token: token, newPassword: newPassword })
+      if (authError) {
+        if (authError.code === 'INVALID_TOKEN') {
+          return { ok: false, message: 'Link reset sudah tidak berlaku. Minta link baru.' }
+        }
+        return { ok: false, message: 'Password gagal diganti. Coba lagi.' }
+      }
+      setAccount(null)
+      return { ok: true }
+    } catch (networkError) {
+      console.error('Gagal mengganti password:', networkError)
+      return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
+    }
+  }
+
+  // Mengirim ulang link verifikasi ke email user yang sedang masuk.
+  const resendVerificationEmail = async () => {
+    try {
+      const { error: authError } = await authClient.sendVerificationEmail({
+        email: account.email,
+        callbackURL: window.location.origin + '/profil?verifikasi=berhasil',
+      })
+      if (authError) {
+        if (authError.status === 429) {
+          return { ok: false, message: 'Terlalu banyak permintaan. Tunggu sebentar, lalu coba lagi.' }
+        }
+        return { ok: false, message: 'Email verifikasi gagal dikirim. Coba lagi.' }
+      }
+      return { ok: true }
+    } catch (networkError) {
+      console.error('Gagal mengirim email verifikasi:', networkError)
       return { ok: false, message: 'Tidak bisa terhubung ke server. Coba lagi sebentar lagi.' }
     }
   }
@@ -544,6 +613,13 @@ export function ShopProvider({ children }) {
     if (!result.ok) return result
     return { ok: true, order: toClientOrder(result.data.order) }
   }
+  // Admin menandai uang pesanan batal sudah dikembalikan ke pembeli. Uangnya sendiri dikirim di luar website.
+  // Hasilnya { ok: true, order } dengan pesanan versi database, atau { ok: false, message } kalau gagal.
+  const markRefunded = async (id) => {
+    const result = await adminRequest(`/orders/${id}/refund`, 'POST')
+    if (!result.ok) return result
+    return { ok: true, order: toClientOrder(result.data.order) }
+  }
   // Meminta alamat halaman pembayaran ke server.
   // Hasilnya { ok: true, paymentUrl } kalau berhasil, atau { ok: false, message } kalau gagal.
   const getPaymentUrl = async (id) => {
@@ -601,13 +677,13 @@ export function ShopProvider({ children }) {
   const getOrder = (id) => orders.find((o) => o.id === id)
 
   const value = {
-    products, categories, loading, error, getProduct, saveProduct, deleteProduct,
+    products, categories, loading, error, getProduct, saveProduct, deleteProduct, restoreProduct,
     cart, isCartOpen, setIsCartOpen, addToCart, removeFromCart, changeQty, clearCart, totalQty,
     voucherCode, setVoucherCode,
     wishlist, isWishlisted, toggleWishlist,
-    user, isSessionLoading, isAddressesLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
+    user, isSessionLoading, isAddressesLoading, lastEmail, register, login, logout, updateProfile, requestPasswordReset, resetPassword, resendVerificationEmail, saveAddress, deleteAddress, setDefaultAddress,
     orders, isOrdersLoading, placeOrder, checkPayment, getPaymentUrl, payOrder, cancelOrder, getOrder,
-    loadAdminOrders, loadAdminSummary, updateOrderStatus,
+    adminGet, loadAdminOrders, loadAdminSummary, updateOrderStatus, markRefunded,
     toast, showToast,
   }
 
