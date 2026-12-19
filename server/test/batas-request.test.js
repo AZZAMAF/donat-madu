@@ -2,7 +2,7 @@
 // supaya hitungannya tidak hilang saat server di-restart. Jalankan fitur ini saja: scripts/cek.sh batas-request
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { cleanup, pool, request, startServer } from './helpers.js'
+import { BASE_URL, cleanup, ORIGIN, pool, request, startServer } from './helpers.js'
 
 const { PostgresStore } = await import('../rate-limit-store.js')
 
@@ -60,4 +60,22 @@ test('percobaan masuk Better Auth dihitung di tabel rateLimit', async () => {
   await request('POST', '/api/auth/sign-in/email', { body: { email: 'tidak-ada@example.test', password: 'password-salah-123' } })
   const result = await pool.query(`SELECT count FROM "rateLimit" WHERE key LIKE '%/sign-in/email'`)
   assert.ok(result.rowCount >= 1)
+})
+
+test('Better Auth menghitung per IP asli, dan header X-Forwarded-For palsu dari browser diabaikan', async () => {
+  await pool.query('DELETE FROM "rateLimit"')
+  // Empat percobaan dengan IP palsu yang berbeda-beda tetap dihitung sebagai satu IP (IP koneksi sungguhan).
+  const statuses = []
+  for (let i = 0; i < 4; i++) {
+    const response = await fetch(BASE_URL + '/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Forwarded-For': `10.0.0.${i + 1}` },
+      body: JSON.stringify({ email: 'tidak-ada@example.test', password: 'password-salah-123' }),
+    })
+    statuses.push(response.status)
+  }
+  assert.deepEqual(statuses, [401, 401, 401, 429])
+  const keys = await pool.query(`SELECT key FROM "rateLimit" WHERE key LIKE '%/sign-in/email'`)
+  assert.equal(keys.rowCount, 1)
+  assert.ok(!keys.rows[0].key.startsWith('no-trusted-ip'), keys.rows[0].key)
 })

@@ -11,7 +11,7 @@ const SERVER_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PORT = 3099
 export const BASE_URL = 'http://localhost:' + PORT
 // Better Auth hanya menerima request dari alamat website yang terdaftar (CLIENT_URL).
-const ORIGIN = process.env.CLIENT_URL || 'http://localhost:5173'
+export const ORIGIN = process.env.CLIENT_URL || 'http://localhost:5173'
 
 if (!process.env.TEST_DATABASE_URL && !process.env.DATABASE_URL) {
   throw new Error('Isi DATABASE_URL di .env, atau TEST_DATABASE_URL, sebelum menjalankan tes.')

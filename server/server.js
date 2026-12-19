@@ -3,7 +3,7 @@ import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
 import { auth } from './auth.js'
-import { CLIENT_URL, ORDER_RATE_LIMIT, PAYMENT_DEADLINE_HOURS, WRITE_RATE_LIMIT } from './config.js'
+import { CLIENT_URL, ORDER_RATE_LIMIT, PAYMENT_DEADLINE_HOURS, TRUST_PROXY, WRITE_RATE_LIMIT } from './config.js'
 import { deleteOldRateLimits, PostgresStore } from './rate-limit-store.js'
 import pool from './db.js'
 import { SHIPPING_FEE, VOUCHERS, calculateDiscount, isVoucherActive } from './vouchers.js'
@@ -16,6 +16,18 @@ const PORT = process.env.PORT || 3001
 // credentials: true mengizinkan browser ikut mengirim cookie login.
 app.use(cors({ origin: CLIENT_URL, credentials: true }))
 
+// req.ip berisi IP asli pengunjung. Tanpa proxy (TRUST_PROXY kosong) isinya IP koneksi,
+// dan header X-Forwarded-For dari browser diabaikan. Dengan proxy, IP dibaca dari header yang ditulis proxy.
+// Dipakai oleh express-rate-limit dan, lewat header di bawah, oleh Better Auth.
+app.set('trust proxy', TRUST_PROXY)
+
+// Better Auth hanya membaca IP dari header X-Forwarded-For. Header itu ditulis ulang dengan req.ip,
+// supaya batas percobaan masuk dihitung per pengunjung dan tidak bisa diakali dengan header palsu.
+app.use('/api/auth', (req, res, next) => {
+  req.headers['x-forwarded-for'] = req.ip
+  next()
+})
+
 // Semua alamat /api/auth/... (daftar, login, logout, baca session) diurus Better Auth.
 // Harus di atas express.json(), karena Better Auth perlu membaca body request sendiri.
 app.all('/api/auth/*splat', toNodeHandler(auth))
@@ -26,8 +38,7 @@ app.use(express.json())
 // Pembatas jumlah request per alamat IP, supaya satu orang tidak bisa membanjiri toko
 // dengan pesanan atau alamat palsu. Hitungannya disimpan di tabel rate_limits (lihat rate-limit-store.js),
 // jadi tidak hilang saat server di-restart.
-// Kalau nanti server dipasang di belakang proxy (misalnya Nginx atau hosting), tambahkan
-// app.set('trust proxy', 1), supaya yang dihitung IP pengunjung, bukan IP proxy.
+// Di belakang proxy (misalnya Nginx atau hosting), isi TRUST_PROXY di .env, supaya yang dihitung IP pengunjung.
 // prefix: nama pembatas di tabel rate_limits, supaya tiap pembatas punya hitungan sendiri.
 function createLimiter(prefix, maxRequests, message) {
   return rateLimit({

@@ -15,5 +15,12 @@ function readLimit(name, fallback) {
   const value = Number(process.env[name])
   return Number.isInteger(value) && value > 0 ? value : fallback
 }
+// Jumlah proxy (Nginx, load balancer hosting) di depan server ini. 0 artinya server diakses langsung.
+// Dipakai untuk membaca IP asli pengunjung dari header X-Forwarded-For yang ditulis proxy.
+// Jangan diisi lebih dari 0 kalau server bisa diakses langsung dari internet, karena header itu bisa dipalsukan.
+export const TRUST_PROXY = Number.isInteger(Number(process.env.TRUST_PROXY)) && Number(process.env.TRUST_PROXY) > 0
+  ? Number(process.env.TRUST_PROXY)
+  : false
+
 export const ORDER_RATE_LIMIT = readLimit('ORDER_RATE_LIMIT', 20)
 export const WRITE_RATE_LIMIT = readLimit('WRITE_RATE_LIMIT', 200)
