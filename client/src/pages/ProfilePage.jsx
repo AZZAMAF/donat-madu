@@ -14,6 +14,40 @@ import { canCancelOrder, canPayOrder, getOrderStatusText, isVoucherActive } from
 const inputClass =
   'w-full rounded-[12px] border border-neutral-dark/20 bg-white px-4 py-3 text-neutral-dark outline-none transition focus:border-secondary'
 
+// Pemberitahuan verifikasi email di atas halaman profil.
+// justVerified: true kalau halaman ini dibuka dari link verifikasi di email.
+function EmailVerificationNotice({ justVerified }) {
+  const { user, resendVerificationEmail, showToast } = useShop()
+  const [isSending, setIsSending] = useState(false)
+
+  if (user.emailVerified) {
+    if (!justVerified) return null
+    return (
+      <p role="status" className="mb-6 rounded-[14px] bg-[#2E7D32]/10 px-5 py-3 text-sm font-semibold text-[#2E7D32]">
+        Email kamu sudah terverifikasi. Terima kasih!
+      </p>
+    )
+  }
+
+  const resend = async () => {
+    setIsSending(true)
+    const result = await resendVerificationEmail()
+    setIsSending(false)
+    showToast(result.ok ? 'Link verifikasi dikirim ke ' + user.email : result.message)
+  }
+
+  return (
+    <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-secondary/30 bg-secondary/10 px-5 py-3">
+      <p className="text-sm text-neutral-dark">
+        Email <strong>{user.email}</strong> belum diverifikasi. Cek kotak masuk untuk link verifikasinya.
+      </p>
+      <button type="button" onClick={resend} disabled={isSending} className="rounded-full border border-neutral-dark/30 px-4 py-2 text-sm font-semibold text-neutral-dark hover:bg-neutral-dark/5 disabled:opacity-60">
+        {isSending ? 'Mengirim...' : 'Kirim ulang link'}
+      </button>
+    </div>
+  )
+}
+
 const TABS = [
   { id: 'pesanan', label: 'Pesanan Saya', icon: 'bag' },
   { id: 'alamat', label: 'Alamat Tersimpan', icon: 'truck' },
@@ -23,7 +57,7 @@ const TABS = [
 
 export default function ProfilePage() {
   const { user, orders, wishlist, products, voucherCode, logout } = useShop()
-  const { hash } = useLocation()
+  const { hash, search } = useLocation()
   const navigate = useNavigate()
 
   if (!user) return <Navigate to="/login?redirect=/profil" replace />
@@ -51,6 +85,7 @@ export default function ProfilePage() {
         </div>
       }
     >
+      <EmailVerificationNotice justVerified={new URLSearchParams(search).get('verifikasi') === 'berhasil'} />
       <div className="grid items-start gap-8 lg:grid-cols-[300px_1fr]">
         {/* Satu kartu: identitas di atas, menu di bawah, dipisah garis tipis. */}
         <aside className="overflow-hidden rounded-[20px] border border-neutral-dark/10 bg-[#FFFDF8] lg:sticky lg:top-28">

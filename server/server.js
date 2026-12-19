@@ -5,6 +5,7 @@ import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
 import { auth } from './auth.js'
 import { CLIENT_URL, ORDER_RATE_LIMIT, PAYMENT_DEADLINE_HOURS, TRUST_PROXY, WRITE_RATE_LIMIT } from './config.js'
 import { deleteOldRateLimits, PostgresStore } from './rate-limit-store.js'
+import { notifyBuyer } from './notifications.js'
 import pool from './db.js'
 import { SHIPPING_FEE, VOUCHERS, calculateDiscount, isVoucherActive } from './vouchers.js'
 import { cancelPayment, createPayment, getPaymentStatus, simulatePayment, verifyCallback } from './payment-gateway.js'
@@ -103,14 +104,19 @@ async function updatePaymentStatus(order) {
   // kalau ada dua request yang berjalan bersamaan.
   // Pembayaran yang kedaluwarsa atau gagal tidak bisa diulang, jadi pesanannya ikut dibatalkan.
   // Tanpa ini, pesanan itu tetap "Menunggu Konfirmasi" selamanya di dashboard admin.
-  await pool.query(
+  const changed = await pool.query(
     `UPDATE orders
      SET status = $1, payment_type = $2, paid_at = $3,
          fulfillment_status = CASE WHEN $1 IN ('expired', 'failed') AND fulfillment_status = 'menunggu'
                                    THEN 'dibatalkan' ELSE fulfillment_status END
-     WHERE id = $4 AND status = 'pending'`,
+     WHERE id = $4 AND status = 'pending' AND $1 <> 'pending'`,
     [payment.status, paymentType, paidAt, order.id]
   )
+  // Pembeli dikabari hanya sekali, oleh request yang benar-benar mengubah status ini.
+  // 'cancelled' tidak dikabari, karena pembatalan datang dari pembeli sendiri atau dari admin (yang punya email sendiri).
+  if (changed.rowCount === 1 && ['paid', 'failed', 'expired'].includes(payment.status)) {
+    notifyBuyer(pool, order.id, payment.status)
+  }
 
   // Dibaca lagi dari database, supaya hasilnya pasti status yang tersimpan.
   const result = await pool.query('SELECT status FROM orders WHERE id = $1', [order.id])
@@ -129,10 +135,14 @@ async function expireOldOrders() {
     `UPDATE orders SET status = 'expired', fulfillment_status = 'dibatalkan'
      WHERE payment_method <> 'cod' AND status = 'pending' AND payment_id IS NULL
        AND fulfillment_status = 'menunggu'
-       AND created_at <= now() - make_interval(hours => $1)`,
+       AND created_at <= now() - make_interval(hours => $1)
+     RETURNING id`,
     [PAYMENT_DEADLINE_HOURS]
   )
   total = total + withoutLink.rowCount
+  for (const row of withoutLink.rows) {
+    notifyBuyer(pool, row.id, 'expired')
+  }
 
   // 2. Pesanan yang link bayarnya sudah dibuka: gateway yang memutuskan, karena pembeli mungkin
   //    sudah membayar tepat sebelum batas waktu tapi kabarnya belum sampai.
@@ -1241,6 +1251,11 @@ app.patch('/api/admin/orders/:orderCode/status', async (req, res) => {
       )
     }
 
+    // Pembeli dikabari hanya kalau statusnya benar-benar berganti.
+    if (newStatus !== order.fulfillment_status) {
+      notifyBuyer(pool, order.id, 'status')
+    }
+
     // Dikirim balik dari database, supaya layar admin memakai status yang benar-benar tersimpan.
     const orders = await loadOrders('WHERE orders.id = $1', [order.id])
     res.json({ order: orders[0] })
@@ -1268,6 +1283,7 @@ app.post('/api/admin/orders/:orderCode/refund', async (req, res) => {
       }
       return res.status(400).json({ message: 'Pesanan ini tidak sedang menunggu refund.' })
     }
+    notifyBuyer(pool, updated.rows[0].id, 'refunded')
     const orders = await loadOrders('WHERE orders.id = $1', [updated.rows[0].id])
     res.json({ order: orders[0] })
   } catch (error) {

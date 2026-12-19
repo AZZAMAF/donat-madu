@@ -1,6 +1,7 @@
 import { betterAuth } from 'better-auth'
 import { APIError } from 'better-auth/api'
 import { CLIENT_URL } from './config.js'
+import { sendEmail } from './mailer.js'
 import pool from './db.js'
 
 // Tanpa secret sendiri, cookie login bisa dipalsukan. Jadi server lebih baik berhenti daripada jalan tanpa ini.
@@ -49,6 +50,32 @@ export const auth = betterAuth({
     enabled: true,
     // Password pendek mudah ditebak. Angka ini harus sama dengan pengecekan di LoginPage.jsx.
     minPasswordLength: 8,
+    // Lupa password: link reset dikirim ke email (lihat mailer.js). Link berlaku 1 jam dan hanya bisa dipakai sekali.
+    // url mengarah ke server, lalu server mengarahkan pembeli ke halaman /reset-password di website.
+    sendResetPassword: async ({ user, url }) => {
+      await sendEmail({
+        to: user.email,
+        subject: 'Reset password Madu Donut',
+        text: `Halo ${user.name},\n\nBuka link ini untuk membuat password baru (berlaku 1 jam):\n${url}\n\n`
+          + 'Kalau kamu tidak meminta reset password, abaikan email ini. Password lamamu tetap berlaku.',
+      })
+    },
+    // Semua session lama ikut dihapus setelah password diganti, supaya orang yang sempat masuk ikut keluar.
+    revokeSessionsOnPasswordReset: true,
+  },
+
+  // Verifikasi email: link dikirim saat daftar. Akun tetap bisa dipakai sebelum diverifikasi,
+  // karena akun lama dibuat sebelum ada verifikasi. Status verifikasi tampil di halaman profil.
+  emailVerification: {
+    sendOnSignUp: true,
+    autoSignInAfterVerification: true,
+    sendVerificationEmail: async ({ user, url }) => {
+      await sendEmail({
+        to: user.email,
+        subject: 'Verifikasi email Madu Donut',
+        text: `Halo ${user.name},\n\nBuka link ini untuk memverifikasi email kamu (berlaku 1 jam):\n${url}`,
+      })
+    },
   },
 
   // Pembatas percobaan login dan daftar. Bawaan Better Auth hanya aktif saat NODE_ENV=production,

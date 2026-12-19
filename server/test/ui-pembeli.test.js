@@ -18,7 +18,7 @@ const APP_URL = `http://localhost:${VITE_PORT}`
 // Server tes harus menerima request dari alamat Vite ini (CORS, Better Auth, dan alamat halaman bayar).
 // Diisi sebelum helpers dimuat, karena startServer menyalin process.env ke server.
 process.env.CLIENT_URL = APP_URL
-const { BASE_URL, cleanup, createUser, pool, request, startServer } = await import('./helpers.js')
+const { BASE_URL, cleanup, createUser, pool, request, startServer, waitForEmail } = await import('./helpers.js')
 
 const CLIENT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'client')
 const CHROME_PATH = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/chromium-browser', '/usr/bin/chromium']
@@ -143,6 +143,37 @@ test('data diri bisa diubah dan tersimpan di database', { skip }, async () => {
 
   const saved = await pool.query('SELECT name FROM "user" WHERE id = $1', [buyer.id])
   assert.equal(saved.rows[0].name, 'UI Pembeli Baru')
+})
+
+test('lupa password: link dari email membuka halaman reset, lalu password baru bisa dipakai masuk', { skip }, async () => {
+  // Akun dan browser terpisah, karena reset password mengeluarkan semua session akun itu.
+  const forgetful = await createUser('UI Lupa Password')
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const guest = await context.newPage()
+  guest.on('pageerror', (error) => browserErrors.push(error.message))
+
+  await guest.goto(APP_URL + '/login')
+  await guest.getByRole('link', { name: 'Lupa password?' }).click()
+  await guest.getByLabel('Email').fill(forgetful.email)
+  await guest.getByRole('button', { name: 'Kirim link reset' }).click()
+  await guest.getByRole('status').filter({ hasText: 'link untuk membuat password baru' }).waitFor()
+
+  // Link di email mengarah ke server, lalu server mengarahkan ke /reset-password?token=... di website.
+  const email = await waitForEmail(forgetful.email, 'Reset password')
+  await guest.goto(email.text.match(/https?:\/\/\S+/)[0])
+  await guest.waitForURL(/\/reset-password\?token=/)
+  await guest.getByLabel('Password baru', { exact: true }).fill('password-baru-ui-123')
+  await guest.getByLabel('Ulangi password baru').fill('password-baru-ui-123')
+  await guest.getByRole('button', { name: 'Simpan password baru' }).click()
+  await guest.waitForURL(/\/login$/)
+
+  await guest.getByLabel('Email').fill(forgetful.email)
+  await guest.getByLabel('Password', { exact: true }).fill('password-baru-ui-123')
+  await guest.getByRole('button', { name: 'Masuk', exact: true }).click()
+  await guest.waitForURL(/\/profil/)
+  // Akun buatan createUser belum diverifikasi, jadi pemberitahuannya muncul.
+  await guest.getByText('belum diverifikasi').waitFor()
+  await context.close()
 })
 
 test('tidak ada error di console browser', { skip }, () => {

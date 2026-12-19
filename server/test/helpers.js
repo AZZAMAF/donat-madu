@@ -53,6 +53,25 @@ async function migrate() {
 
 let serverProcess = null
 
+// Email yang "dikirim" server tes. Satu isi: { to, subject, text }.
+const sentEmails = []
+
+// Menunggu email untuk alamat to yang subjeknya mengandung subjectPart, paling lama 5 detik.
+// Hasilnya email itu, atau error kalau tidak datang.
+export async function waitForEmail(to, subjectPart) {
+  for (let i = 0; i < 50; i++) {
+    const found = sentEmails.find((email) => email.to === to && email.subject.includes(subjectPart))
+    if (found) return found
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw new Error(`Email "${subjectPart}" untuk ${to} tidak datang.`)
+}
+
+// Jumlah email untuk alamat to sejauh ini.
+export function countEmails(to) {
+  return sentEmails.filter((email) => email.to === to).length
+}
+
 // Menjalankan server.js dengan database tes, lalu menunggu sampai siap menerima request.
 export async function startServer() {
   await migrate()
@@ -62,11 +81,23 @@ export async function startServer() {
       ...process.env, PORT: String(PORT), DATABASE_URL: TEST_DATABASE_URL, BETTER_AUTH_URL: BASE_URL,
       // Tes membuat puluhan pesanan dari satu IP dalam beberapa detik, jadi batas request dinaikkan.
       ORDER_RATE_LIMIT: '100000', WRITE_RATE_LIMIT: '100000',
+      // Email tes tidak boleh terkirim sungguhan, walaupun SMTP diisi di .env.
+      SMTP_HOST: '',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   // Error server ikut dicetak, supaya penyebab tes yang gagal kelihatan.
   serverProcess.stderr.on('data', (chunk) => process.stderr.write(chunk))
+  // Email mode dev dicetak server ke stdout. Disimpan di sini supaya tes bisa membacanya (lihat waitForEmail).
+  // Satu chunk bisa berhenti di tengah baris, jadi sisa baris terakhir disimpan dulu sampai baris itu lengkap.
+  let unfinishedLine = ''
+  serverProcess.stdout.on('data', (chunk) => {
+    const lines = (unfinishedLine + String(chunk)).split('\n')
+    unfinishedLine = lines.pop()
+    for (const line of lines) {
+      if (line.startsWith('[EMAIL] ')) sentEmails.push(JSON.parse(line.slice('[EMAIL] '.length)))
+    }
+  })
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Server tidak menyala dalam 10 detik.')), 10000)
     serverProcess.stdout.on('data', (chunk) => {

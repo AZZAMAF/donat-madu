@@ -193,6 +193,16 @@ POST /api/orders                 server/server.js   auth.api.getSession()
 - **Kenapa cookie, bukan `localStorage`?** Cookie-nya `HttpOnly`, jadi tidak bisa dibaca JavaScript. Kalau ada script jahat di halaman, token login tidak bisa dicuri lewat script itu.
 - **Kenapa cookie dari port 3001 bisa dipakai di port 5173?** Browser tidak menghitung port saat menentukan situs, jadi keduanya dianggap satu situs. Server juga harus mengizinkannya lewat `credentials: true` di CORS, dan `fetch` memakai `credentials: 'include'`.
 
+## Email (lupa password, verifikasi, kabar pesanan)
+
+Semua email dikirim lewat `server/mailer.js`. Isinya teks biasa, tanpa gambar.
+
+- **Lupa password:** tautan "Lupa password?" di halaman masuk membuka `/lupa-password`. Link di email berlaku 1 jam, hanya bisa dipakai sekali, dan membuka `/reset-password`. Setelah password diganti, semua session lama akun itu ikut keluar. Jawaban server selalu sama, email terdaftar atau tidak, supaya orang tidak bisa mencari tahu email mana yang punya akun.
+- **Verifikasi email:** link dikirim saat daftar, dan bisa dikirim ulang dari halaman profil. Akun tetap bisa dipakai sebelum diverifikasi, karena akun lama dibuat sebelum ada verifikasi.
+- **Kabar pesanan** (`server/notifications.js`): pembeli dapat email saat pembayaran diterima, gagal, atau kedaluwarsa, saat admin mengubah status pesanan, saat pesanan dibatalkan admin, dan saat refund selesai. Email yang gagal terkirim hanya dicatat di terminal, jadi perubahan pesanannya tetap tersimpan.
+
+Kalau `SMTP_HOST` di `.env` kosong, email **tidak dikirim**. Isinya dicetak di terminal server dalam baris yang diawali `[EMAIL]`, jadi link reset dan verifikasi bisa disalin dari situ saat mencoba di laptop. Untuk mengirim sungguhan, isi `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, dan `MAIL_FROM` (contoh untuk Gmail ada di `.env.example`).
+
 ## Alur checkout
 
 ```
@@ -327,7 +337,7 @@ Alamat `/api/auth/...` disediakan Better Auth. Library ini juga punya alamat baw
 
 Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersimpan di database. Yang masih di `localStorage` hanya keranjang, wishlist, dan voucher yang dipilih.
 
-- Belum ada lupa password, verifikasi email, dan login Google. Tombol Google hanya menampilkan pesan.
+- Belum ada login Google. Tombol Google hanya menampilkan pesan.
 - Pembayaran hanya simulasi.
 - Pesanan lunas yang dibatalkan admin tetap tercatat `paid`. Uangnya harus dikembalikan toko secara manual.
 - Pesanan yang sudah dibatalkan tidak bisa diubah ke status lain lagi.
@@ -338,6 +348,7 @@ Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersim
 - Pesanan online baru bisa diubah ke Diproses, Dikirim, atau Selesai setelah lunas. COD bisa langsung diproses.
 - "Pendapatan" di dashboard hanya menghitung pesanan online yang lunas dan COD yang sudah Selesai.
 - Jumlah request dibatasi per IP: masuk dan daftar 3 kali per 10 detik (Better Auth), membuat pesanan 20 kali per 15 menit, perubahan lain 200 kali per 15 menit. Dua angka terakhir bisa diubah lewat `ORDER_RATE_LIMIT` dan `WRITE_RATE_LIMIT` di `.env` (tes otomatis menaikkannya). Hitungannya disimpan di database (tabel `rate_limits` dan `"rateLimit"`), jadi tidak ulang dari nol saat server di-restart.
+- IP pengunjung dibaca dari koneksi langsung, dan header `X-Forwarded-For` dari browser diabaikan. Kalau server dipasang di belakang proxy (Nginx, hosting), isi `TRUST_PROXY` di `.env` dengan jumlah proxy-nya (biasanya `1`). Jangan isi `TRUST_PROXY` kalau server bisa diakses langsung dari internet, karena header itu bisa dipalsukan untuk mengakali batas request.
 
 ## Halaman
 
@@ -354,6 +365,8 @@ Produk, pesanan, status dari admin, alamat tersimpan, dan data diri sudah tersim
 | 9 | Profil & Riwayat Pesanan | `/profil` |
 | 10 | Admin Dashboard | `/admin` |
 | 11 | Pembayaran (simulasi) | `/bayar/:paymentId` |
+| 12 | Lupa Password | `/lupa-password` |
+| 13 | Buat Password Baru (dari link email) | `/reset-password` |
 
 Bonus: halaman 404 untuk route yang tidak ada.
 
