@@ -1333,6 +1333,43 @@ app.delete('/api/admin/menu/:id', async (req, res) => {
   }
 })
 
+// GET /api/admin/deleted-menu: produk yang sudah dihapus (disembunyikan), supaya admin bisa mengembalikannya.
+// Alamatnya bukan /api/admin/menu/deleted, karena 'deleted' akan dibaca sebagai id produk.
+app.get('/api/admin/deleted-menu', async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT menu_items.id, menu_items.name, menu_items.description, menu_items.price,
+              categories.name AS category, menu_items.image
+       FROM menu_items
+       JOIN categories ON categories.id = menu_items.category_id
+       WHERE NOT menu_items.is_active
+       ORDER BY menu_items.name`
+    )
+    res.json({ items: result.rows })
+  } catch (error) {
+    console.error('Gagal mengambil produk yang dihapus:', error)
+    res.status(500).json({ message: 'Gagal memuat produk yang dihapus.' })
+  }
+})
+
+// POST /api/admin/menu/:id/restore: menampilkan lagi produk yang sudah dihapus.
+// Harganya tetap harga terakhir sebelum dihapus. Kalau perlu diubah, edit setelah dikembalikan.
+app.post('/api/admin/menu/:id/restore', async (req, res) => {
+  try {
+    const result = await pool.query(
+      'UPDATE menu_items SET is_active = true WHERE id = $1 AND NOT is_active',
+      [req.params.id]
+    )
+    if (result.rowCount === 0) {
+      return res.status(404).json({ message: 'Produk yang dihapus tidak ditemukan.' })
+    }
+    res.json({ message: 'Produk dikembalikan.' })
+  } catch (error) {
+    console.error('Gagal mengembalikan produk:', error)
+    res.status(500).json({ message: 'Produk gagal dikembalikan. Coba lagi.' })
+  }
+})
+
 // Pembersihan pertama saat server menyala, lalu setiap 10 menit.
 tryExpireOldOrders()
 setInterval(tryExpireOldOrders, 10 * 60 * 1000)

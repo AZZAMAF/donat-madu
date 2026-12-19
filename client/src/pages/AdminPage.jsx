@@ -245,7 +245,13 @@ const EMPTY_PRODUCT = { name: '', category: '', price: '', description: '', imag
 const IMAGE_OPTIONS = Array.from({ length: 9 }, (_, i) => `/images/menu-${i + 1}.jpg`)
 
 function ProductManager() {
-  const { products, categories, saveProduct, deleteProduct, showToast } = useShop()
+  const { products, categories, saveProduct, deleteProduct, restoreProduct, adminGet, showToast } = useShop()
+  // true kalau daftar produk yang dihapus sedang dibuka.
+  const [showDeleted, setShowDeleted] = useState(false)
+  // Produk yang dihapus, dari server. null artinya belum diambil.
+  const [deletedProducts, setDeletedProducts] = useState(null)
+  // Pesan error daftar produk yang dihapus. '' artinya tidak ada.
+  const [deletedError, setDeletedError] = useState('')
   // Produk yang sedang diedit atau ditambah.
   const [editing, setEditing] = useState(null) // null = form tertutup
   // Id produk yang menunggu konfirmasi hapus.
@@ -275,12 +281,33 @@ function ProductManager() {
     setEditing(null)
   }
 
+  // Mengambil ulang daftar produk yang dihapus. Dipanggil saat daftarnya dibuka, dan setelah hapus atau kembalikan.
+  const loadDeleted = async () => {
+    const result = await adminGet('/deleted-menu')
+    if (result.ok) setDeletedProducts(result.data.items)
+    setDeletedError(result.ok ? '' : result.message)
+  }
+
+  const toggleDeleted = () => {
+    if (!showDeleted) loadDeleted()
+    setShowDeleted(!showDeleted)
+  }
+
   const remove = async (product) => {
     setIsSaving(true)
     const result = await deleteProduct(product.id)
     setIsSaving(false)
     setConfirmDelete(null)
     showToast(result.ok ? 'Produk dihapus' : result.message)
+    if (result.ok && showDeleted) loadDeleted()
+  }
+
+  const restore = async (product) => {
+    setIsSaving(true)
+    const result = await restoreProduct(product.id)
+    setIsSaving(false)
+    showToast(result.ok ? `${product.name} tampil lagi di toko` : result.message)
+    if (result.ok) loadDeleted()
   }
 
   return (
@@ -288,11 +315,36 @@ function ProductManager() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-neutral-dark/65">{products.length} produk</p>
         <div className="flex gap-2">
+          <button type="button" onClick={toggleDeleted} aria-expanded={showDeleted} className="rounded-full border border-neutral-dark/25 bg-white px-4 py-2.5 text-sm font-semibold text-neutral-dark hover:bg-white/70">
+            {showDeleted ? 'Tutup produk dihapus' : 'Produk dihapus'}
+          </button>
           <button type="button" onClick={() => openForm(null)} className="inline-flex items-center gap-2 rounded-full bg-neutral-dark px-5 py-2.5 text-sm font-semibold text-white hover:bg-choco-dark">
             <Icon name="plus" className="size-4" /> Tambah Produk
           </button>
         </div>
       </div>
+
+      {/* Produk yang dihapus hanya disembunyikan di database, jadi bisa ditampilkan lagi. */}
+      {showDeleted && (
+        <section className="rounded-[20px] border border-neutral-dark/10 bg-[#FFFDF8] p-6">
+          <h2 className="mb-3 font-headline text-2xl text-neutral-dark">Produk dihapus</h2>
+          {deletedError && <p role="alert" className="text-sm text-accent-red">{deletedError}</p>}
+          {!deletedError && deletedProducts === null && <p className="text-sm text-neutral-dark/60">Memuat produk...</p>}
+          {deletedProducts?.length === 0 && <p className="text-sm text-neutral-dark/60">Tidak ada produk yang dihapus.</p>}
+          {deletedProducts?.length > 0 && (
+            <ul className="divide-y divide-neutral-dark/10">
+              {deletedProducts.map((p) => (
+                <li key={p.id} className="flex flex-wrap items-center gap-3 py-3">
+                  <img src={p.image} alt="" className="size-10 rounded-[10px] object-cover" />
+                  <span className="min-w-0 flex-1 font-semibold text-neutral-dark">{p.name}</span>
+                  <span className="text-sm text-neutral-dark/70">{formatRupiah(p.price)}</span>
+                  <button type="button" disabled={isSaving} onClick={() => restore(p)} className="rounded-full bg-neutral-dark px-4 py-1.5 text-xs font-semibold text-white hover:bg-choco-dark disabled:opacity-60">Kembalikan</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {editing && (
         <form onSubmit={submit} className="grid gap-4 rounded-[20px] border border-neutral-dark/10 bg-[#FFFDF8] p-6 md:grid-cols-2">

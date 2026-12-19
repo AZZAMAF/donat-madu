@@ -115,6 +115,35 @@ describe('produk', () => {
     })
     assert.equal(order.status, 400)
   })
+
+  test('produk yang dihapus bisa dikembalikan admin', async () => {
+    const menu = await request('GET', '/api/menu')
+    const created = await request('POST', '/api/admin/menu', {
+      user: admin,
+      body: { name: 'Donat Kembali', description: '', price: 9000, category: menu.body.categories[1], image: '/images/menu-2.jpg' },
+    })
+    rememberMenuItem(created.body.id)
+    const id = created.body.id
+
+    // Produk yang masih tampil tidak bisa "dikembalikan".
+    const notDeleted = await request('POST', `/api/admin/menu/${id}/restore`, { user: admin })
+    assert.equal(notDeleted.status, 404)
+
+    await request('DELETE', `/api/admin/menu/${id}`, { user: admin })
+    const deletedList = await request('GET', '/api/admin/deleted-menu', { user: admin })
+    assert.equal(deletedList.status, 200)
+    assert.ok(deletedList.body.items.some((item) => item.id === id && item.name === 'Donat Kembali'))
+
+    const buyerTry = await request('POST', `/api/admin/menu/${id}/restore`, { user: buyer })
+    assert.equal(buyerTry.status, 403)
+
+    const restored = await request('POST', `/api/admin/menu/${id}/restore`, { user: admin })
+    assert.equal(restored.status, 200)
+    const menuAfter = await request('GET', '/api/menu')
+    assert.ok(menuAfter.body.items.some((item) => item.id === id))
+    const deletedAfter = await request('GET', '/api/admin/deleted-menu', { user: admin })
+    assert.ok(!deletedAfter.body.items.some((item) => item.id === id))
+  })
 })
 
 describe('status pesanan', () => {

@@ -116,6 +116,13 @@ export function ShopProvider({ children }) {
     return result
   }
 
+  // Admin mengembalikan produk yang sudah dihapus, supaya tampil lagi di toko.
+  const restoreProduct = async (id) => {
+    const result = await adminRequest(`/menu/${id}/restore`, 'POST')
+    if (result.ok) await loadMenu()
+    return result
+  }
+
   // --- TOAST (notifikasi kecil) ---
   // Notifikasi yang sedang tampil. null artinya tidak ada.
   const [toast, setToast] = useState(null)
@@ -608,13 +615,13 @@ export function ShopProvider({ children }) {
   const getOrder = (id) => orders.find((o) => o.id === id)
 
   const value = {
-    products, categories, loading, error, getProduct, saveProduct, deleteProduct,
+    products, categories, loading, error, getProduct, saveProduct, deleteProduct, restoreProduct,
     cart, isCartOpen, setIsCartOpen, addToCart, removeFromCart, changeQty, clearCart, totalQty,
     voucherCode, setVoucherCode,
     wishlist, isWishlisted, toggleWishlist,
     user, isSessionLoading, isAddressesLoading, lastEmail, register, login, logout, updateProfile, saveAddress, deleteAddress, setDefaultAddress,
     orders, isOrdersLoading, placeOrder, checkPayment, getPaymentUrl, payOrder, cancelOrder, getOrder,
-    loadAdminOrders, loadAdminSummary, updateOrderStatus, markRefunded,
+    adminGet, loadAdminOrders, loadAdminSummary, updateOrderStatus, markRefunded,
     toast, showToast,
   }
 
