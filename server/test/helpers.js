@@ -73,7 +73,8 @@ export function countEmails(to) {
 }
 
 // Menjalankan server.js dengan database tes, lalu menunggu sampai siap menerima request.
-export async function startServer() {
+// extraEnv: isi .env tambahan untuk satu file tes, contohnya PAYMENT_GATEWAY=midtrans.
+export async function startServer(extraEnv = {}) {
   await migrate()
   serverProcess = spawn(process.execPath, ['server.js'], {
     cwd: SERVER_DIR,
@@ -83,6 +84,7 @@ export async function startServer() {
       ORDER_RATE_LIMIT: '100000', WRITE_RATE_LIMIT: '100000',
       // Email tes tidak boleh terkirim sungguhan, walaupun SMTP diisi di .env.
       SMTP_HOST: '',
+      ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })

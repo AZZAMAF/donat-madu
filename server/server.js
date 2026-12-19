@@ -8,7 +8,7 @@ import { deleteOldRateLimits, PostgresStore } from './rate-limit-store.js'
 import { notifyBuyer } from './notifications.js'
 import pool from './db.js'
 import { SHIPPING_FEE, VOUCHERS, calculateDiscount, isVoucherActive } from './vouchers.js'
-import { cancelPayment, createPayment, getPaymentStatus, simulatePayment, verifyCallback } from './payment-gateway.js'
+import { cancelPayment, createPayment, getPaymentStatus, IS_SIMULATION, simulatePayment, verifyCallback } from './payment-gateway.js'
 
 const app = express()
 const PORT = process.env.PORT || 3001
@@ -633,6 +633,22 @@ app.post('/api/payments/callback', async (req, res) => {
 
     // Status tidak diambil dari isi callback, tapi ditanyakan lagi ke gateway.
     await updatePaymentStatus(order)
+
+    // Pesanan yang sudah batal atau kedaluwarsa tapi tetap dibayar. Bisa terjadi di gateway asli
+    // kalau pembeli membayar lewat halaman bayar yang masih terbuka. Uangnya sudah masuk, jadi dicatat
+    // 'perlu' refund supaya muncul di filter "Perlu refund" dashboard admin.
+    if (order.status !== 'pending' && order.status !== 'paid') {
+      const payment = await getPaymentStatus(order.payment_id)
+      if (payment.status === 'paid' && payment.orderCode === order.order_code && payment.amount === order.total) {
+        const marked = await pool.query(
+          "UPDATE orders SET refund_status = 'perlu' WHERE id = $1 AND refund_status IS NULL",
+          [order.id]
+        )
+        if (marked.rowCount === 1) {
+          console.error('Pesanan ' + order.order_code + ' dibayar setelah dibatalkan. Dicatat perlu refund.')
+        }
+      }
+    }
     res.json({ message: 'Callback diterima.' })
   } catch (error) {
     console.error('Gagal memproses callback:', error)
@@ -641,7 +657,14 @@ app.post('/api/payments/callback', async (req, res) => {
 })
 
 // ---- KHUSUS SIMULASI ----
-// Dua route di bawah hanya melayani halaman /bayar. Hapus keduanya kalau nanti memakai gateway asli.
+// Dua route di bawah hanya melayani halaman /bayar, jadi menjawab 404 kalau memakai gateway asli.
+// Callback gateway (POST /api/payments/callback) tidak ikut ditutup.
+app.use('/api/payments/:paymentId', (req, res, next) => {
+  if (!IS_SIMULATION && req.params.paymentId !== 'callback') {
+    return res.status(404).json({ message: 'Pembayaran tidak ditemukan.' })
+  }
+  next()
+})
 
 // GET /api/payments/:paymentId: data untuk halaman bayar. Hanya untuk pemilik pesanan.
 app.get('/api/payments/:paymentId', async (req, res) => {

@@ -226,15 +226,20 @@ Tabel orders + order_items       PostgreSQL, status 'pending'
         +-- transfer / QRIS ->   Halaman bayar, lihat "Alur pembayaran"
 ```
 
-## Alur pembayaran (simulasi)
+## Alur pembayaran
 
-**Pembayaran di project ini adalah simulasi. Tidak ada uang sungguhan.** Awalnya direncanakan memakai mode sandbox Midtrans atau Xendit, tapi akunnya tidak bisa diverifikasi. Jadi dibuat payment gateway palsu dengan alur yang sama seperti gateway asli.
+Ada dua payment gateway, dipilih lewat `PAYMENT_GATEWAY` di `server/.env`. `server/payment-gateway.js` memuat salah satunya:
+
+- **Simulasi** (bawaan, `PAYMENT_GATEWAY` kosong): `server/payment-simulasi.js`. Tidak ada uang sungguhan. Dipakai di laptop dan tes otomatis.
+- **Midtrans Snap** (`PAYMENT_GATEWAY=midtrans`): `server/payment-midtrans.js`. Lihat "Memakai Midtrans" di bawah.
+
+Diagram di bawah memakai gateway simulasi. Dengan Midtrans, halaman `/bayar` diganti halaman bayar Midtrans, dan callback dikirim Midtrans sendiri.
 
 ```
 Checkout dengan transfer / QRIS  client/src/pages/CheckoutPage.jsx   submit()
         |
         v
-POST /api/orders/:orderCode/pay  server/server.js -> createPayment() di server/payment-gateway.js
+POST /api/orders/:orderCode/pay  server/server.js -> createPayment() di server/payment-simulasi.js
   jumlah diambil dari tabel orders -> simpan ke fake_payments -> kirim payment_url
         |
         v
@@ -242,7 +247,7 @@ Halaman /bayar/:paymentId        client/src/pages/PaymentPage.jsx
   "Bayar (simulasi berhasil)" / "Gagal (simulasi)" / "Batal"
         |                        (Batal: pesanan tetap pending, bisa dibayar lagi lewat "Bayar sekarang")
         v
-Gateway palsu                    simulatePayment() di server/payment-gateway.js
+Gateway palsu                    simulatePayment() di server/payment-simulasi.js
   ubah status di fake_payments -> kirim callback dengan token rahasia
         |
         v
@@ -264,16 +269,28 @@ Halaman "Pesanan Berhasil"       POST /api/orders/:orderCode/check-payment
 | `expired` | Kedaluwarsa | Tidak dibayar dalam 24 jam sejak pesanan dibuat. Pesanan otomatis dibatalkan |
 | `cancelled` | Dibatalkan | Dibatalkan pembeli atau admin sebelum dibayar, link bayarnya ikut mati |
 
+Kalau pesanan yang sudah batal atau kedaluwarsa ternyata tetap dibayar (bisa terjadi di Midtrans, lihat di bawah), callback mencatatnya "perlu refund", jadi pesanan itu muncul di filter "Perlu refund" dashboard admin.
+
 - **Kenapa status dicek ulang setelah callback?** Isi callback bisa dipalsukan. Yang dipercaya hanya jawaban gateway saat server bertanya sendiri.
 - **Kenapa membuka halaman sukses tidak membuat pesanan lunas?** Siapa pun bisa mengetik alamatnya. Statusnya selalu dibaca dari server.
 - **Kenapa `fake_payments` terpisah dari `orders`?** Pada gateway asli, data pembayaran ada di server milik gateway.
 
-### Mengganti ke gateway asli
+### Memakai Midtrans
 
-1. Ganti isi fungsi di `server/payment-gateway.js` dengan request ke gateway (Midtrans, Xendit, atau Duitku), tanpa mengubah nama dan bentuk hasilnya: `createPayment`, `getPaymentStatus`, `cancelPayment`, dan `verifyCallback`. Key-nya disimpan di `server/.env`.
-2. Ubah nama status dari gateway ke status di tabel atas, di dalam `getPaymentStatus`.
-3. Daftarkan alamat `/api/payments/callback` di dashboard gateway. Alamatnya harus bisa dibuka dari internet, jadi saat di laptop butuh alat seperti ngrok.
-4. Hapus bagian khusus simulasi yang sudah tidak dipakai: fungsi `simulatePayment`, dua route di bawah tulisan "KHUSUS SIMULASI" di `server.js`, halaman `PaymentPage.jsx`, dan tabel `fake_payments`.
+1. Daftar di [dashboard Midtrans](https://dashboard.midtrans.com). Untuk mencoba, pakai mode **Sandbox**: uangnya tidak sungguhan.
+2. Salin **Server Key** dari Settings > Access Keys ke `server/.env`, lalu isi `PAYMENT_GATEWAY=midtrans`. Untuk toko yang sudah jalan, tambahkan `MIDTRANS_IS_PRODUCTION=true` dan pakai Server Key production.
+3. Di Settings > Payment > Notification URL, isi `https://ALAMAT_SERVER/api/payments/callback`. Alamatnya harus bisa dibuka dari internet, jadi saat di laptop butuh alat seperti ngrok. Tanpa ini, pesanan tetap lunas saat pembeli kembali ke halaman pesanan, karena halaman itu menanyakan statusnya ke Midtrans.
+4. Restart server. Tombol bayar sekarang membuka halaman Snap Midtrans. Pembayaran sandbox dicoba lewat [simulator Midtrans](https://simulator.sandbox.midtrans.com).
+
+Yang perlu diketahui:
+
+- Pilihan "Transfer" di checkout membuka virtual account bank (BCA, BNI, BRI, Permata, Mandiri). Pilihan "QRIS" membuka QRIS, GoPay, dan ShopeePay.
+- Nomor pesanan dipakai sebagai `order_id` di Midtrans. Batas bayar di Snap sama dengan batas 24 jam sejak pesanan dibuat.
+- Notifikasi dicek lewat `signature_key`, lalu statusnya tetap ditanyakan lagi ke API Midtrans.
+- Pembayaran kartu yang ditandai `challenge` oleh Midtrans belum dianggap lunas sampai diterima di dashboard Midtrans.
+- Halaman Snap yang sudah dibuka tidak bisa ditutup lewat API kalau pembeli belum memilih cara bayar. Kalau pembeli membatalkan pesanan lalu tetap membayar lewat halaman itu, pesanannya dicatat "perlu refund".
+- Halaman `/bayar` dan tabel `fake_payments` hanya dipakai gateway simulasi. Saat memakai Midtrans, route simulasinya menjawab 404.
+- `server/test/midtrans.test.js` mengetes semua alur ini dengan server Midtrans palsu, jadi tidak butuh akun Midtrans.
 
 ## Tabel
 
